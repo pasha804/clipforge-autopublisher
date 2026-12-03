@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "clipforge-autopublisher"
+version = "2.0.0"
+description = "End-to-end livestream highlight discovery, 9:16 vertical video studio, and multi-platform Playwright auto-publisher for YouTube Shorts, TikTok, and Instagram Reels."
+readme = "README.md"
+license = {text = "MIT"}
+authors = [
+    {name = "Muhammad Mubashar", email = "mubasharmuhammad790@gmail.com"}
+]
+requires-python = ">=3.10"
+dependencies = [
+    "playwright>=1.45.0",
+    "yt-dlp>=2025.1.0",
+    "Pillow>=10.0.0",
+]
+
+[project.scripts]
+clipforge = "clipforge.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

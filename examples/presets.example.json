@@ -1,0 +1,17 @@
+{
+  "ducky_1440p": {
+    "facecam": { "x": 2135, "y": 260, "width": 420, "height": 420 },
+    "gameplay": { "x": 100, "y": 100, "width": 1920, "height": 1300 },
+    "border_color": "yellow"
+  },
+  "ishowspeed_1080p": {
+    "facecam": { "x": 0, "y": 520, "width": 680, "height": 560 },
+    "gameplay": { "x": 0, "y": 0, "width": 1920, "height": 1080 },
+    "border_color": "yellow"
+  },
+  "generic_1080p_topright": {
+    "facecam": { "x": 1480, "y": 40, "width": 400, "height": 340 },
+    "gameplay": { "x": 0, "y": 0, "width": 1920, "height": 1080 },
+    "border_color": "white"
+  }
+}

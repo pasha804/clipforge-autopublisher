@@ -1,0 +1,43 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+dist/
+build/
+.venv/
+venv/
+
+# Environment & Secrets
+.env
+*.secret
+cookies.txt
+
+# Browser Sessions & Saved Auth States (CRITICAL - NEVER COMMIT)
+sessions/
+*_state.json
+Default/
+Crashpad/
+GPUPersistentCache/
+ShaderCache/
+GrShaderCache/
+Safe Browsing/
+
+# Media Outputs & Raw Downloads
+output/
+raw/
+checks/
+*.mp4
+*.mkv
+*.webm
+*.mov
+*.mp3
+*.wav
+*.m4a
+*.vtt
+*.srt
+*.jpg
+*.png
+!assets/*.png
+!docs/assets/*.png
