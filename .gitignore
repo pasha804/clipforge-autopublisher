@@ -44,4 +44,5 @@ checks/
 *.jpg
 *.png
 !assets/*.png
+!assets/template_previews/*.png
 !docs/assets/*.png

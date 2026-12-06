@@ -49,10 +49,11 @@ def main() -> int:
 
     def _delayed_open():
         time.sleep(1.2)
-        _launch_app_window(url)
+        if os.environ.get("CLIPFORGE_NO_BROWSER", "").strip() not in ("1", "true", "yes"):
+            _launch_app_window(url)
 
     threading.Thread(target=_delayed_open, daemon=True).start()
-    print(f"ClipForge Studio running at {url}")
+    print(f"ClipForge Studio running at {url}", flush=True)
     uvicorn.run(app, host="127.0.0.1", port=port, log_level="warning")
     return 0
 
