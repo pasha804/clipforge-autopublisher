@@ -1,0 +1,306 @@
+"""Background autonomous job runner: Analyze -> Clip -> Transcribe -> Render -> Auto-Upload."""
+
+from datetime import datetime, timezone
+from pathlib import Path
+import threading
+import time
+import uuid
+
+from clipforge.ai.gemini_analyzer import analyze_transcript_for_clips
+from clipforge.discovery.stream_finder import download_segment, download_subtitles, fetch_stream_metadata
+from clipforge.discovery.subtitle_peaks import parse_vtt_file
+from clipforge.discovery.transcriber import (
+    chunk_cues_for_reels,
+    slice_cues_for_window,
+    transcribe_video_local,
+    write_srt_file,
+)
+from clipforge.editor.facecam_locator import load_preset
+from clipforge.editor.renderer import extract_thumbnail, probe_video_info, render_vertical_clip
+from clipforge.editor.templates import get_template
+from clipforge.publisher.instagram_reels import publish_instagram_reel
+from clipforge.publisher.seo_pack import write_post_pack_markdown
+from clipforge.publisher.session_manager import get_session_dir, is_platform_connected
+from clipforge.publisher.tiktok import publish_tiktok
+from clipforge.publisher.youtube_shorts import publish_youtube_short
+from clipforge.studio.storage import StudioStorage
+
+
+def _seconds_to_hms(sec: float) -> str:
+    total = max(0, int(sec))
+    h, rem = divmod(total, 3600)
+    m, s = divmod(rem, 60)
+    return f"{h:02d}:{m:02d}:{s:02d}"
+
+
+def publish_clip_to_platforms(
+    storage: StudioStorage,
+    clip_id: str,
+    platforms: list[str],
+    headless: bool = False,
+) -> dict:
+    """Publish a rendered clip across specified connected platforms and persist status."""
+    clip = storage.get_clip(clip_id)
+    if not clip:
+        raise KeyError(f"Clip not found: {clip_id}")
+    settings = storage.load_settings()
+    sessions_dir = Path(settings["sessions_dir"])
+    browser_ch = settings.get("browser_channel", "auto")
+    video_path = Path(clip["video_path"])
+
+    results = {}
+    for plat in platforms:
+        if not is_platform_connected(sessions_dir, plat):
+            storage.record_upload_result(clip_id, plat, False, f"Account not connected ({plat})")
+            results[plat] = "not_connected"
+            continue
+        sess = get_session_dir(sessions_dir, plat)
+        try:
+            ok = False
+            shot = video_path.with_name(f"{video_path.stem}_{plat}_proof.png")
+            if plat == "youtube":
+                ok = publish_youtube_short(
+                    video_path,
+                    clip["youtube_title"],
+                    clip["youtube_description"],
+                    sess,
+                    screenshot_path=shot,
+                    headless=headless,
+                    browser_channel=browser_ch,
+                )
+            elif plat == "tiktok":
+                ok = publish_tiktok(
+                    video_path,
+                    clip["tiktok_caption"],
+                    sess,
+                    screenshot_path=shot,
+                    headless=headless,
+                    browser_channel=browser_ch,
+                )
+            elif plat == "instagram":
+                ok = publish_instagram_reel(
+                    video_path,
+                    clip["instagram_caption"],
+                    sess,
+                    screenshot_path=shot,
+                    headless=headless,
+                    browser_channel=browser_ch,
+                )
+            storage.record_upload_result(clip_id, plat, bool(ok), "Upload verified" if ok else "Upload incomplete")
+            results[plat] = "uploaded" if ok else "failed"
+        except Exception as exc:
+            storage.record_upload_result(clip_id, plat, False, str(exc)[:140])
+            results[plat] = f"error: {exc}"
+    return results
+
+
+class JobManager:
+    """Thread-safe async job tracker for ClipForge Studio pipeline executions."""
+
+    def __init__(self, storage: StudioStorage):
+        self.storage = storage
+        self.jobs: dict[str, dict] = {}
+        self._lock = threading.Lock()
+
+    def _update(self, job_id: str, **fields) -> None:
+        with self._lock:
+            job = self.jobs[job_id]
+            job.update(fields)
+            if "log" in fields:
+                pass
+
+    def _log(self, job_id: str, msg: str) -> None:
+        with self._lock:
+            ts = time.strftime("%H:%M:%S")
+            self.jobs[job_id]["logs"].append(f"[{ts}] {msg}")
+
+    def get_job(self, job_id: str) -> dict | None:
+        with self._lock:
+            job = self.jobs.get(job_id)
+            return dict(job) if job else None
+
+    def list_jobs(self) -> list[dict]:
+        with self._lock:
+            return [dict(j) for j in reversed(list(self.jobs.values()))]
+
+    def start_pipeline_job(
+        self,
+        source_url: str,
+        template_id: str,
+        clip_count: int = 3,
+        streamer: str = "Creator",
+        game: str = "Highlights",
+        preset_name: str = "",
+        auto_upload_first: bool = True,
+    ) -> str:
+        job_id = f"job_{uuid.uuid4().hex[:8]}"
+        with self._lock:
+            self.jobs[job_id] = {
+                "id": job_id,
+                "source_url": source_url,
+                "template_id": template_id,
+                "clip_count": clip_count,
+                "status": "running",
+                "stage": "Initializing",
+                "progress": 5,
+                "logs": [],
+                "created_clips": [],
+                "error": "",
+            }
+
+        t = threading.Thread(
+            target=self._run_worker,
+            args=(job_id, source_url, template_id, clip_count, streamer, game, preset_name, auto_upload_first),
+            daemon=True,
+        )
+        t.start()
+        return job_id
+
+    def _run_worker(
+        self,
+        job_id: str,
+        source_url: str,
+        template_id: str,
+        clip_count: int,
+        streamer: str,
+        game: str,
+        preset_name: str,
+        auto_upload_first: bool,
+    ) -> None:
+        try:
+            settings = self.storage.load_settings()
+            clips_root = Path(settings["storage_dir"]) / job_id
+            raw_dir = clips_root / "raw"
+            raw_dir.mkdir(parents=True, exist_ok=True)
+
+            is_local = Path(source_url).exists()
+            self._update(job_id, stage="Analyzing Source & Extracting Transcript", progress=15)
+            self._log(job_id, f"Inspecting source: {source_url}")
+
+            cues: list[dict] = []
+            video_title = Path(source_url).stem if is_local else "Livestream Highlight"
+            duration = 120.0
+
+            if is_local:
+                info = probe_video_info(source_url)
+                duration = max(30.0, info["duration"])
+                self._log(job_id, f"Local video probed ({info['width']}x{info['height']}, {duration:.1f}s). Transcribing locally...")
+                cues = transcribe_video_local(source_url, model_size="tiny", download_root=self.storage.data_root / "models")
+            else:
+                meta = fetch_stream_metadata(source_url, max_comments=60)
+                video_title = meta.get("title") or video_title
+                duration = float(meta.get("duration") or 600.0)
+                if streamer == "Creator" and meta.get("channel"):
+                    streamer = str(meta["channel"])
+                self._log(job_id, f"VOD loaded: {video_title} ({duration/60:.1f} mins). Fetching subtitles...")
+                vtts = download_subtitles(source_url, raw_dir)
+                if vtts:
+                    cues = parse_vtt_file(vtts[0])
+                    self._log(job_id, f"Parsed {len(cues)} transcript cues from {vtts[0].name}.")
+                else:
+                    self._log(job_id, "No VTT captions found on VOD; will transcribe downloaded clips offline.")
+
+            self._update(job_id, stage="AI Selecting Viral Moments & Writing SEO", progress=35)
+            analysis = analyze_transcript_for_clips(
+                cues=cues,
+                video_title=video_title,
+                streamer=streamer,
+                game=game,
+                clip_count=clip_count,
+                total_duration=duration,
+                api_key=settings.get("gemini_api_key", ""),
+            )
+            self._log(job_id, f"Clip selection complete via [{analysis['engine']}]: {len(analysis['clips'])} clips planned.")
+
+            tmpl = get_template(template_id)
+            preset_obj = load_preset(preset_name) if preset_name else None
+
+            created_ids = []
+            total_clips = max(1, len(analysis["clips"]))
+
+            for idx, plan in enumerate(analysis["clips"], start=1):
+                pct = 40 + int((idx - 1) / total_clips * 45)
+                self._update(job_id, stage=f"Downloading & Editing Clip {idx}/{total_clips}", progress=pct)
+                raw_seg = raw_dir / f"raw_clip_{idx:02d}.mp4"
+                out_mp4 = clips_root / f"clip_{idx:02d}_{template_id}.mp4"
+                out_jpg = clips_root / f"clip_{idx:02d}_{template_id}.jpg"
+                out_srt = clips_root / f"clip_{idx:02d}_{template_id}.srt"
+                out_pack = clips_root / f"clip_{idx:02d}_{template_id}.POST_PACK.md"
+
+                start_hms = _seconds_to_hms(plan["start_sec"])
+                end_hms = _seconds_to_hms(plan["end_sec"])
+                self._log(job_id, f"Clip #{idx}: {start_hms} -> {end_hms} | Hook: {plan['hook']}")
+                download_segment(source_url, start_hms, end_hms, raw_seg)
+
+                # Mandatory per-clip transcription (VTT slice or offline faster-whisper)
+                if cues:
+                    seg_cues = slice_cues_for_window(cues, plan["start_sec"], plan["end_sec"])
+                else:
+                    seg_cues = []
+                if not seg_cues:
+                    self._log(job_id, f"Clip #{idx}: Running offline Whisper transcription for synchronized captions...")
+                    seg_cues = transcribe_video_local(raw_seg, model_size="tiny", download_root=self.storage.data_root / "models")
+
+                pop_subtitles = chunk_cues_for_reels(seg_cues, max_words=4, color=tmpl.subtitle_color)
+                write_srt_file(pop_subtitles, out_srt)
+
+                render_vertical_clip(
+                    input_video=raw_seg,
+                    output_video=out_mp4,
+                    header_top=plan["header_top"],
+                    header_main=plan["header_main"],
+                    template_id=template_id,
+                    preset=preset_obj,
+                    subtitles=pop_subtitles,
+                )
+                extract_thumbnail(out_mp4, out_jpg, at_sec=2.0)
+                write_post_pack_markdown(plan, out_mp4, out_pack)
+
+                clip_id = f"{job_id}_c{idx:02d}"
+                transcript_preview = " ".join(c.text for c in pop_subtitles[:8])
+                record = {
+                    "id": clip_id,
+                    "job_id": job_id,
+                    "clip_index": idx,
+                    "title": plan["youtube_title"],
+                    "hook": plan["hook"],
+                    "template_id": template_id,
+                    "template_name": tmpl.name,
+                    "duration_sec": round(plan["end_sec"] - plan["start_sec"], 1),
+                    "video_path": str(out_mp4),
+                    "thumbnail_path": str(out_jpg),
+                    "srt_path": str(out_srt),
+                    "post_pack_path": str(out_pack),
+                    "transcript_preview": transcript_preview,
+                    "youtube_title": plan["youtube_title"],
+                    "youtube_description": plan["youtube_description"],
+                    "tiktok_caption": plan["tiktok_caption"],
+                    "instagram_caption": plan["instagram_caption"],
+                    "uploaded": False,
+                    "upload_banner": "Ready on local disk",
+                    "uploads": {},
+                    "created_at": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
+                }
+                self.storage.upsert_clip(record)
+                created_ids.append(clip_id)
+
+            self._update(job_id, created_clips=created_ids, progress=90)
+
+            # Auto-upload first clip if enabled & platforms connected
+            if auto_upload_first and created_ids:
+                first_id = created_ids[0]
+                target_plats = settings.get("auto_upload_platforms") or ["youtube", "tiktok", "instagram"]
+                connected = [p for p in target_plats if is_platform_connected(settings["sessions_dir"], p)]
+                if connected:
+                    self._update(job_id, stage=f"Auto-Publishing Clip 1 to {', '.join(connected)}", progress=94)
+                    self._log(job_id, f"Auto-publishing first clip ({first_id}) to {connected}...")
+                    pub_res = publish_clip_to_platforms(self.storage, first_id, connected)
+                    self._log(job_id, f"Auto-publish results: {pub_res}")
+                else:
+                    self._log(job_id, "Auto-publish skipped: connect YouTube/TikTok/Instagram accounts first.")
+
+            self._update(job_id, status="completed", stage="Completed", progress=100)
+            self._log(job_id, f"All {len(created_ids)} clips saved locally and displayed on Dashboard!")
+        except Exception as exc:
+            self._log(job_id, f"Pipeline error: {exc}")
+            self._update(job_id, status="failed", stage="Failed", error=str(exc))

@@ -1,7 +1,13 @@
 import unittest
 
 from clipforge.editor.facecam_locator import CropRegion, FacecamPreset
-from clipforge.editor.renderer import SubtitleCue, build_filter_complex, escape_drawtext
+from clipforge.editor.renderer import (
+    SubtitleCue,
+    build_filter_complex,
+    build_template_filter_complex,
+    escape_drawtext,
+)
+from clipforge.editor.templates import list_templates
 
 
 class TestFFmpegBuilder(unittest.TestCase):
@@ -34,6 +40,20 @@ class TestFFmpegBuilder(unittest.TestCase):
         self.assertIn("between(t,5.0,12.0)", fc)
         self.assertIn("[v]", fc)
         self.assertIn("[a]", fc)
+
+    def test_all_seven_templates_generate_valid_filter_graphs(self):
+        subs = [SubtitleCue(start=0.0, end=2.5, text="TESTING CAPTIONS")]
+        for tmpl in list_templates():
+            fc = build_template_filter_complex(
+                template_id=tmpl.id,
+                header_top="CREATOR STUDIO",
+                header_main="VIRAL MOMENT",
+                subtitles=subs,
+            )
+            self.assertIn("scale=1080:1920", fc)
+            self.assertIn("TESTING CAPTIONS", fc)
+            self.assertIn("[v]", fc)
+            self.assertIn("[a]", fc)
 
 
 if __name__ == "__main__":

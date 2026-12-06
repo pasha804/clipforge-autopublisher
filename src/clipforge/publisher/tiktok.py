@@ -4,6 +4,8 @@ from pathlib import Path
 import time
 from playwright.sync_api import sync_playwright
 
+from .session_manager import launch_persistent_browser
+
 
 def publish_tiktok(
     video_path: Path | str,
@@ -11,6 +13,7 @@ def publish_tiktok(
     session_dir: Path | str,
     screenshot_path: Path | str | None = None,
     headless: bool = False,
+    browser_channel: str = "auto",
 ) -> bool:
     """Upload a 9:16 MP4 to TikTok Studio, verify upload completion, and publish publicly."""
     vid = Path(video_path).resolve()
@@ -19,12 +22,7 @@ def publish_tiktok(
         raise FileNotFoundError(f"TikTok session directory not found: {sess}")
 
     with sync_playwright() as p:
-        ctx = p.chromium.launch_persistent_context(
-            user_data_dir=str(sess),
-            headless=headless,
-            viewport={"width": 1280, "height": 850},
-            args=["--disable-blink-features=AutomationControlled"],
-        )
+        ctx = launch_persistent_browser(p, sess, headless=headless, browser_channel=browser_channel)
         page = ctx.pages[0] if ctx.pages else ctx.new_page()
         page.goto("https://www.tiktok.com/creator-center/upload", wait_until="domcontentloaded", timeout=60000)
         time.sleep(5)

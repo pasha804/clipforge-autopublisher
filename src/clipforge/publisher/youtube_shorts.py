@@ -4,6 +4,8 @@ from pathlib import Path
 import time
 from playwright.sync_api import sync_playwright
 
+from .session_manager import launch_persistent_browser
+
 
 def publish_youtube_short(
     video_path: Path | str,
@@ -12,6 +14,7 @@ def publish_youtube_short(
     session_dir: Path | str,
     screenshot_path: Path | str | None = None,
     headless: bool = False,
+    browser_channel: str = "auto",
 ) -> bool:
     """Upload a vertical Short to YouTube Studio and wait for 100% upload & public publish."""
     vid = Path(video_path).resolve()
@@ -20,12 +23,7 @@ def publish_youtube_short(
         raise FileNotFoundError(f"YouTube session directory not found: {sess}")
 
     with sync_playwright() as p:
-        context = p.chromium.launch_persistent_context(
-            user_data_dir=str(sess),
-            headless=headless,
-            viewport={"width": 1280, "height": 850},
-            args=["--disable-blink-features=AutomationControlled"],
-        )
+        context = launch_persistent_browser(p, sess, headless=headless, browser_channel=browser_channel)
         page = context.pages[0] if context.pages else context.new_page()
         page.goto("https://studio.youtube.com/channel/UC/videos/short", wait_until="domcontentloaded", timeout=60000)
         time.sleep(5)
@@ -69,7 +67,6 @@ def publish_youtube_short(
         except Exception:
             pass
 
-        # Wait for 100% upload before closing browser to prevent aborted drafts
         for _ in range(120):
             time.sleep(2)
             body = page.locator("body").inner_text()

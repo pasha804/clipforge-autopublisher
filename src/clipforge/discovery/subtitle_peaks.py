@@ -92,7 +92,7 @@ def find_peak_moments(
         if score == 0:
             continue
 
-        start_sec = float(cue.get("start_sec", timestamp_to_seconds(cue["start"])))
+        start_sec = float(cue["start_sec"]) if "start_sec" in cue else timestamp_to_seconds(cue["start"])
         if start_sec - last_bucket_start < dedup_window_seconds and peaks:
             if score > peaks[-1]["score"]:
                 peaks[-1]["score"] = score
@@ -102,8 +102,8 @@ def find_peak_moments(
         last_bucket_start = start_sec
         peaks.append(
             {
-                "start": cue["start"],
-                "end": cue["end"],
+                "start": cue.get("start", f"{int(start_sec)//3600:02d}:{(int(start_sec)%3600)//60:02d}:{int(start_sec)%60:02d}.000"),
+                "end": cue.get("end", f"{int(start_sec+4)//3600:02d}:{(int(start_sec+4)%3600)//60:02d}:{int(start_sec+4)%60:02d}.000"),
                 "start_sec": start_sec,
                 "score": score,
                 "text": text,

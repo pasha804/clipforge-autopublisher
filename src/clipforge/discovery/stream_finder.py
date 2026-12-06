@@ -70,9 +70,30 @@ def download_subtitles(url: str, out_dir: Path | str, sub_langs: str = "en,hi-or
 
 
 def download_segment(url: str, start_ts: str, end_ts: str, output_file: Path | str) -> Path:
-    """Download only the exact [start_ts, end_ts] range from a long stream."""
+    """Download only the exact [start_ts, end_ts] range from a long stream or slice local file."""
     out_path = Path(output_file)
     out_path.parent.mkdir(parents=True, exist_ok=True)
+    if Path(url).exists():
+        cmd = [
+            "ffmpeg",
+            "-y",
+            "-ss",
+            str(start_ts),
+            "-to",
+            str(end_ts),
+            "-i",
+            str(url),
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-c:a",
+            "aac",
+            str(out_path),
+        ]
+        subprocess.run(cmd, check=True)
+        return out_path
+
     section_spec = f"*{start_ts}-{end_ts}"
     cmd = [
         "yt-dlp",

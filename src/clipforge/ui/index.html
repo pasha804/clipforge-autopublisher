@@ -1,0 +1,691 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ClipForge Studio — AI Stream Clipper &amp; Auto-Publisher</title>
+<style>
+  :root {
+    --bg: #090C10;
+    --surface: #11161F;
+    --surface-2: #171E2B;
+    --border: #242E3F;
+    --text: #F1F5F9;
+    --muted: #94A3B8;
+    --amber: #F59E0B;
+    --amber-dark: #B45309;
+    --emerald: #10B981;
+    --crimson: #EF4444;
+    --cyan: #06B6D4;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    display: flex;
+    min-height: 100vh;
+  }
+  /* Sidebar */
+  aside {
+    width: 240px;
+    background: var(--surface);
+    border-right: 1px solid var(--border);
+    padding: 22px 14px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    flex-shrink: 0;
+  }
+  .brand {
+    padding: 0 8px 20px;
+    border-bottom: 1px solid var(--border);
+    margin-bottom: 16px;
+  }
+  .brand-kicker {
+    font-size: 10px;
+    letter-spacing: 1.5px;
+    text-transform: uppercase;
+    color: var(--amber);
+    font-weight: 700;
+  }
+  .brand h1 {
+    font-size: 18px;
+    font-weight: 800;
+    margin-top: 3px;
+  }
+  .nav-btn {
+    width: 100%;
+    text-align: left;
+    background: transparent;
+    color: var(--muted);
+    border: 1px solid transparent;
+    padding: 11px 12px;
+    border-radius: 7px;
+    font-size: 13.5px;
+    font-weight: 600;
+    cursor: pointer;
+    margin-bottom: 6px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    transition: all 0.15s ease;
+  }
+  .nav-btn:hover { background: var(--surface-2); color: var(--text); }
+  .nav-btn.active {
+    background: rgba(245, 158, 11, 0.12);
+    color: var(--amber);
+    border-color: rgba(245, 158, 11, 0.45);
+  }
+  .nav-count {
+    font-size: 11px;
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    padding: 1px 7px;
+    border-radius: 99px;
+    color: var(--text);
+  }
+  .sidebar-foot {
+    font-size: 11px;
+    color: var(--muted);
+    padding: 12px 8px 0;
+    border-top: 1px solid var(--border);
+    line-height: 1.5;
+  }
+
+  /* Main Content */
+  main {
+    flex: 1;
+    padding: 26px 32px;
+    overflow-y: auto;
+    max-width: 1400px;
+  }
+  .tab { display: none; }
+  .tab.active { display: block; }
+  .page-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-end;
+    margin-bottom: 20px;
+    border-bottom: 1px solid var(--border);
+    padding-bottom: 14px;
+  }
+  .page-header h2 { font-size: 22px; font-weight: 800; }
+  .page-header p { font-size: 13px; color: var(--muted); margin-top: 3px; }
+
+  .panel {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 18px 20px;
+    margin-bottom: 18px;
+  }
+  .panel-title {
+    font-size: 14px;
+    font-weight: 700;
+    color: var(--text);
+    margin-bottom: 12px;
+    text-transform: uppercase;
+    letter-spacing: 0.6px;
+  }
+  .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  .grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; }
+  label { display: block; font-size: 12px; font-weight: 600; color: var(--muted); margin-bottom: 6px; }
+  input[type="text"], input[type="password"], input[type="number"], select {
+    width: 100%;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    color: var(--text);
+    padding: 10px 12px;
+    border-radius: 7px;
+    font-size: 13.5px;
+    outline: none;
+  }
+  input:focus, select:focus { border-color: var(--amber); }
+
+  .btn {
+    background: var(--amber);
+    color: #090C10;
+    border: none;
+    padding: 10px 18px;
+    border-radius: 7px;
+    font-size: 13.5px;
+    font-weight: 700;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .btn:hover { background: #fbbf24; }
+  .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+  .btn-secondary {
+    background: var(--surface-2);
+    color: var(--text);
+    border: 1px solid var(--border);
+  }
+  .btn-secondary:hover { border-color: var(--amber); background: #1e2636; }
+  .btn-emerald { background: var(--emerald); color: #052e16; }
+  .btn-emerald:hover { background: #34d399; }
+
+  /* 7 Visual Template Cards */
+  .template-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(165px, 1fr));
+    gap: 12px;
+  }
+  .tmpl-card {
+    background: var(--bg);
+    border: 2px solid var(--border);
+    border-radius: 9px;
+    padding: 8px;
+    cursor: pointer;
+    transition: transform 0.12s ease, border-color 0.15s ease;
+  }
+  .tmpl-card:hover { transform: translateY(-2px); border-color: #475569; }
+  .tmpl-card.selected {
+    border-color: var(--amber);
+    background: rgba(245, 158, 11, 0.08);
+  }
+  .tmpl-img {
+    width: 100%;
+    aspect-ratio: 9 / 16;
+    object-fit: cover;
+    border-radius: 5px;
+    display: block;
+    margin-bottom: 8px;
+    border: 1px solid var(--border);
+  }
+  .tmpl-meta { display: flex; justify-content: space-between; align-items: center; gap: 4px; }
+  .tmpl-name { font-size: 12.5px; font-weight: 700; }
+  .tmpl-badge {
+    font-size: 9px;
+    padding: 2px 5px;
+    border-radius: 4px;
+    font-weight: 800;
+    background: rgba(16, 185, 129, 0.15);
+    color: var(--emerald);
+  }
+  .tmpl-tag { font-size: 11px; color: var(--muted); margin-top: 3px; }
+
+  /* Progress Box */
+  .progress-wrap {
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 14px;
+    margin-top: 14px;
+  }
+  .bar-bg {
+    height: 10px;
+    background: var(--surface-2);
+    border-radius: 99px;
+    overflow: hidden;
+    margin: 8px 0;
+  }
+  .bar-fill {
+    height: 100%;
+    width: 0%;
+    background: var(--amber);
+    transition: width 0.3s ease;
+  }
+  .logs-box {
+    font-family: Consolas, monospace;
+    font-size: 11.5px;
+    color: #cbd5e1;
+    max-height: 145px;
+    overflow-y: auto;
+    background: #06080b;
+    padding: 10px;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    white-space: pre-wrap;
+  }
+
+  /* Clips Dashboard Cards */
+  .clips-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(360px, 1fr));
+    gap: 16px;
+  }
+  .clip-card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+  }
+  .clip-video {
+    width: 100%;
+    max-height: 360px;
+    background: #000;
+    display: block;
+  }
+  .clip-body { padding: 14px 16px; flex: 1; display: flex; flex-direction: column; gap: 8px; }
+  .upload-status-banner {
+    padding: 8px 11px;
+    border-radius: 6px;
+    font-size: 12px;
+    font-weight: 700;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .status-uploaded {
+    background: rgba(16, 185, 129, 0.14);
+    border: 1px solid rgba(16, 185, 129, 0.5);
+    color: #34d399;
+  }
+  .status-pending {
+    background: rgba(148, 163, 184, 0.1);
+    border: 1px solid var(--border);
+    color: var(--muted);
+  }
+  .chip-row { display: flex; flex-wrap: wrap; gap: 6px; }
+  .chip {
+    font-size: 11px;
+    padding: 3px 8px;
+    border-radius: 5px;
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    color: var(--muted);
+  }
+  .chip.ok { border-color: var(--emerald); color: #34d399; }
+  .chip.err { border-color: var(--crimson); color: #f87171; }
+  .seo-preview {
+    font-size: 11.5px;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    padding: 8px 10px;
+    border-radius: 6px;
+    color: #cbd5e1;
+  }
+  .path-note {
+    font-family: Consolas, monospace;
+    font-size: 10.5px;
+    color: var(--muted);
+    word-break: break-all;
+  }
+  .acct-card {
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 16px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+</style>
+</head>
+<body>
+
+<aside>
+  <div>
+    <div class="brand">
+      <div class="brand-kicker">ClipForge Studio v2.0</div>
+      <h1>AI Viral Clipper</h1>
+    </div>
+    <button class="nav-btn active" onclick="switchTab('generator', this)">
+      <span>1. Create Viral Clips</span>
+    </button>
+    <button class="nav-btn" onclick="switchTab('dashboard', this)">
+      <span>2. Clips Dashboard</span>
+      <span class="nav-count" id="clipCountBadge">0</span>
+    </button>
+    <button class="nav-btn" onclick="switchTab('accounts', this)">
+      <span>3. Social Accounts</span>
+    </button>
+    <button class="nav-btn" onclick="switchTab('settings', this)">
+      <span>4. Gemini AI &amp; Storage</span>
+    </button>
+  </div>
+  <div class="sidebar-foot">
+    Engine: FFmpeg 9:16 + Faster-Whisper + Gemini BYOK<br>
+    Publisher: Local Persistent Sessions
+  </div>
+</aside>
+
+<main>
+  <!-- TAB 1: GENERATOR -->
+  <section id="tab-generator" class="tab active">
+    <div class="page-header">
+      <div>
+        <h2>Create &amp; Auto-Publish Viral Clips</h2>
+        <p>Paste a YouTube stream, podcast, or local MP4 path. AI selects peaks, adds timed captions, renders 9:16 templates, and auto-uploads.</p>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-title">Step 1 · Source Video &amp; Clip Count</div>
+      <div class="grid-2" style="margin-bottom: 12px;">
+        <div>
+          <label>YouTube Stream / Video / Podcast URL (or Local MP4 Path)</label>
+          <input type="text" id="sourceUrl" placeholder="https://www.youtube.com/live/... or C:\videos\podcast.mp4">
+        </div>
+        <div class="grid-2">
+          <div>
+            <label>How Many Clips to Extract</label>
+            <select id="clipCount">
+              <option value="1">1 Clip</option>
+              <option value="2">2 Clips</option>
+              <option value="3" selected>3 Clips</option>
+              <option value="4">4 Clips</option>
+              <option value="5">5 Clips</option>
+              <option value="6">6 Clips</option>
+            </select>
+          </div>
+          <div>
+            <label>Facecam Crop Preset (Optional)</label>
+            <select id="presetName">
+              <option value="">Auto Smart Framing</option>
+              <option value="ducky_1440p">1440p Top-Right Cam</option>
+              <option value="ishowspeed_1080p">1080p Left Cam</option>
+              <option value="generic_1080p_topright">1080p Top-Right Cam</option>
+            </select>
+          </div>
+        </div>
+      </div>
+      <div class="grid-2">
+        <div>
+          <label>Creator / Streamer Name (for SEO &amp; Header)</label>
+          <input type="text" id="streamerName" value="Creator">
+        </div>
+        <div>
+          <label>Topic / Game / Podcast Name</label>
+          <input type="text" id="gameName" value="Highlights">
+        </div>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-title">Step 2 · Choose From 7 Viral Design Templates (With Burned-In Captions)</div>
+      <div id="templateGrid" class="template-grid"></div>
+    </div>
+
+    <div class="panel" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px;">
+      <label style="display:flex; align-items:center; gap:8px; margin:0; cursor:pointer; color:var(--text); font-size:13.5px;">
+        <input type="checkbox" id="autoUploadCheck" checked style="width:16px; height:16px; accent-color:var(--amber);">
+        Automatically upload first generated clip to connected YouTube / TikTok / Instagram on finish
+      </label>
+      <button class="btn" id="startJobBtn" onclick="startJob()">Analyze, Transcribe, Edit &amp; Auto-Upload</button>
+    </div>
+
+    <div id="jobProgressPanel" class="progress-wrap" style="display:none;">
+      <div style="display:flex; justify-content:space-between; font-size:13px; font-weight:700;">
+        <span id="jobStage">Starting...</span>
+        <span id="jobPct">0%</span>
+      </div>
+      <div class="bar-bg"><div id="jobBar" class="bar-fill"></div></div>
+      <div id="jobLogs" class="logs-box"></div>
+    </div>
+  </section>
+
+  <!-- TAB 2: CLIPS DASHBOARD -->
+  <section id="tab-dashboard" class="tab">
+    <div class="page-header">
+      <div>
+        <h2>Local Clips Dashboard</h2>
+        <p id="storageBanner">Clips are saved locally inside your configured storage directory.</p>
+      </div>
+      <button class="btn btn-secondary" onclick="loadClips()">Refresh Library</button>
+    </div>
+    <div id="clipsGrid" class="clips-grid"></div>
+  </section>
+
+  <!-- TAB 3: ACCOUNTS -->
+  <section id="tab-accounts" class="tab">
+    <div class="page-header">
+      <div>
+        <h2>Connected Social Media Accounts</h2>
+        <p>Connect once using your local browser session. Sessions stay strictly on your device.</p>
+      </div>
+      <button class="btn btn-secondary" onclick="loadAccounts()">Refresh Status</button>
+    </div>
+    <div id="accountsList" class="grid-3"></div>
+  </section>
+
+  <!-- TAB 4: SETTINGS -->
+  <section id="tab-settings" class="tab">
+    <div class="page-header">
+      <div>
+        <h2>Gemini Free API Key &amp; Local Storage</h2>
+        <p>Bring your own free Google AI Studio Gemini API key. Transcripts are compressed locally so 1 request handles a whole stream.</p>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-title">BYOK Gemini API Configuration</div>
+      <label>Gemini API Key (Free Tier from aistudio.google.com)</label>
+      <div style="display:flex; gap:10px; margin-bottom:10px;">
+        <input type="password" id="geminiKeyInput" placeholder="AIzaSy...">
+        <button class="btn btn-secondary" onclick="testGeminiKey()">Test Key</button>
+      </div>
+      <div id="geminiTestResult" style="font-size:12.5px; color:var(--muted); margin-bottom:14px;"></div>
+
+      <div class="grid-2">
+        <div>
+          <label>Local Clips Storage Folder</label>
+          <input type="text" id="storageDirInput">
+        </div>
+        <div>
+          <label>Browser Engine for Auto-Posting</label>
+          <select id="browserChannelInput">
+            <option value="auto">Auto (Prefer Chrome / Edge)</option>
+            <option value="msedge">Microsoft Edge</option>
+            <option value="chrome">Google Chrome</option>
+            <option value="chromium">Bundled Chromium</option>
+          </select>
+        </div>
+      </div>
+
+      <div style="margin-top:16px;">
+        <button class="btn" onclick="saveSettings()">Save Settings</button>
+        <span id="settingsSavedMsg" style="margin-left:12px; font-size:12.5px; color:var(--emerald);"></span>
+      </div>
+    </div>
+  </section>
+</main>
+
+<script>
+let selectedTemplateId = 'split_stack';
+let activeJobPoll = null;
+
+function switchTab(name, btn) {
+  document.querySelectorAll('.tab').forEach(el => el.classList.remove('active'));
+  document.querySelectorAll('.nav-btn').forEach(el => el.classList.remove('active'));
+  document.getElementById('tab-' + name).classList.add('active');
+  if (btn) btn.classList.add('active');
+  if (name === 'dashboard') loadClips();
+  if (name === 'accounts') loadAccounts();
+  if (name === 'settings') loadSettings();
+}
+
+async function loadTemplates() {
+  const res = await fetch('/api/templates');
+  const data = await res.json();
+  const grid = document.getElementById('templateGrid');
+  grid.innerHTML = data.templates.map(t => `
+    <div class="tmpl-card ${t.id === selectedTemplateId ? 'selected' : ''}" onclick="selectTemplate('${t.id}', this)">
+      <img class="tmpl-img" src="${t.preview_url}" alt="${t.name}">
+      <div class="tmpl-meta">
+        <span class="tmpl-name">${t.name}</span>
+        <span class="tmpl-badge">${t.badge}</span>
+      </div>
+      <div class="tmpl-tag">${t.tagline}</div>
+    </div>
+  `).join('');
+}
+
+function selectTemplate(id, el) {
+  selectedTemplateId = id;
+  document.querySelectorAll('.tmpl-card').forEach(c => c.classList.remove('selected'));
+  el.classList.add('selected');
+}
+
+async function loadSettings() {
+  const res = await fetch('/api/settings');
+  const s = await res.json();
+  document.getElementById('geminiKeyInput').value = s.gemini_api_key || '';
+  document.getElementById('storageDirInput').value = s.storage_dir || '';
+  document.getElementById('browserChannelInput').value = s.browser_channel || 'auto';
+  document.getElementById('autoUploadCheck').checked = !!s.auto_upload_first_clip;
+  document.getElementById('storageBanner').textContent = 'Local Storage Folder: ' + (s.storage_dir || '');
+}
+
+async function saveSettings() {
+  const payload = {
+    gemini_api_key: document.getElementById('geminiKeyInput').value.trim(),
+    storage_dir: document.getElementById('storageDirInput').value.trim(),
+    browser_channel: document.getElementById('browserChannelInput').value,
+    auto_upload_first_clip: document.getElementById('autoUploadCheck').checked,
+    auto_upload_platforms: ['youtube', 'tiktok', 'instagram']
+  };
+  await fetch('/api/settings', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  });
+  document.getElementById('settingsSavedMsg').textContent = 'Settings saved locally!';
+  setTimeout(() => document.getElementById('settingsSavedMsg').textContent = '', 3000);
+}
+
+async function testGeminiKey() {
+  const key = document.getElementById('geminiKeyInput').value.trim();
+  const out = document.getElementById('geminiTestResult');
+  out.textContent = 'Testing Gemini API key...';
+  const res = await fetch('/api/settings/test-gemini', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ api_key: key })
+  });
+  const data = await res.json();
+  out.style.color = data.ok ? 'var(--emerald)' : 'var(--crimson)';
+  out.textContent = data.message;
+}
+
+async function loadAccounts() {
+  const res = await fetch('/api/accounts');
+  const data = await res.json();
+  document.getElementById('accountsList').innerHTML = data.accounts.map(a => `
+    <div class="acct-card">
+      <div>
+        <div style="font-weight:700; font-size:15px;">${a.name}</div>
+        <div style="font-size:12px; margin-top:4px; color:${a.connected ? 'var(--emerald)' : 'var(--muted)'};">
+          ${a.connected ? 'Session Connected' : 'Not Connected'}
+        </div>
+      </div>
+      <button class="btn ${a.connected ? 'btn-secondary' : ''}" onclick="connectPlatform('${a.id}')">
+        ${a.connected ? 'Reconnect' : 'Connect'}
+      </button>
+    </div>
+  `).join('');
+}
+
+async function connectPlatform(id) {
+  await fetch('/api/accounts/connect/' + id, { method: 'POST' });
+  alert('Browser window opening for ' + id.toUpperCase() + '. Log in normally, then close the browser window and click Refresh Status.');
+}
+
+async function startJob() {
+  const url = document.getElementById('sourceUrl').value.trim();
+  if (!url) { alert('Please enter a YouTube URL or local MP4 path.'); return; }
+  const btn = document.getElementById('startJobBtn');
+  btn.disabled = true;
+
+  const res = await fetch('/api/jobs', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      source_url: url,
+      template_id: selectedTemplateId,
+      clip_count: parseInt(document.getElementById('clipCount').value, 10),
+      streamer: document.getElementById('streamerName').value.trim() || 'Creator',
+      game: document.getElementById('gameName').value.trim() || 'Highlights',
+      preset_name: document.getElementById('presetName').value,
+      auto_upload_first: document.getElementById('autoUploadCheck').checked
+    })
+  });
+  const data = await res.json();
+  document.getElementById('jobProgressPanel').style.display = 'block';
+  pollJob(data.job_id);
+}
+
+function pollJob(jobId) {
+  if (activeJobPoll) clearInterval(activeJobPoll);
+  activeJobPoll = setInterval(async () => {
+    const res = await fetch('/api/jobs/' + jobId);
+    const job = await res.json();
+    document.getElementById('jobStage').textContent = job.stage;
+    document.getElementById('jobPct').textContent = job.progress + '%';
+    document.getElementById('jobBar').style.width = job.progress + '%';
+    document.getElementById('jobLogs').textContent = (job.logs || []).join('\n');
+
+    if (job.status === 'completed' || job.status === 'failed') {
+      clearInterval(activeJobPoll);
+      document.getElementById('startJobBtn').disabled = false;
+      loadClips();
+    }
+  }, 1500);
+}
+
+async function loadClips() {
+  const res = await fetch('/api/clips');
+  const data = await res.json();
+  const clips = data.clips || [];
+  document.getElementById('clipCountBadge').textContent = clips.length;
+  const grid = document.getElementById('clipsGrid');
+  if (!clips.length) {
+    grid.innerHTML = '<div class="panel" style="grid-column:1/-1; color:var(--muted);">No clips generated yet. Go to "Create Viral Clips" to generate your first batch.</div>';
+    return;
+  }
+  grid.innerHTML = clips.map(c => {
+    const up = c.uploads || {};
+    const statusClass = c.uploaded ? 'status-uploaded' : 'status-pending';
+    const bannerText = c.uploaded ? 'Uploaded — This clip has been uploaded' : (c.upload_banner || 'Ready on local disk');
+    const chips = ['youtube', 'tiktok', 'instagram'].map(p => {
+      const info = up[p];
+      if (!info) return `<span class="chip">${p.toUpperCase()}: Pending</span>`;
+      const cls = info.status === 'uploaded' ? 'ok' : 'err';
+      const lbl = info.status === 'uploaded' ? 'Uploaded' : 'Failed';
+      return `<span class="chip ${cls}">${p.toUpperCase()}: ${lbl}</span>`;
+    }).join('');
+    return `
+      <div class="clip-card">
+        <video class="clip-video" controls preload="metadata" poster="${c.thumbnail_url}" src="${c.video_url}"></video>
+        <div class="clip-body">
+          <div class="upload-status-banner ${statusClass}">
+            <span>${bannerText}</span>
+            <span>${c.template_name || c.template_id}</span>
+          </div>
+          <div style="font-weight:700; font-size:14.5px;">${c.youtube_title || c.hook}</div>
+          <div class="chip-row">${chips}</div>
+          <div class="seo-preview">
+            <strong>Hook:</strong> ${c.hook}<br>
+            <strong>TikTok SEO:</strong> ${c.tiktok_caption || ''}
+          </div>
+          <div class="path-note">Saved: ${c.video_path}</div>
+          <div style="display:flex; gap:8px; flex-wrap:wrap; margin-top:4px;">
+            <button class="btn btn-emerald" style="padding:7px 12px; font-size:12px;" onclick="publishClip('${c.id}', ['youtube','tiktok'])">Upload YT + TikTok</button>
+            <button class="btn btn-secondary" style="padding:7px 12px; font-size:12px;" onclick="publishClip('${c.id}', ['instagram'])">Upload IG Reel</button>
+          </div>
+        </div>
+      </div>
+    `;
+  }).join('');
+}
+
+async function publishClip(clipId, platforms) {
+  await fetch('/api/clips/' + clipId + '/publish', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ platforms })
+  });
+  await loadClips();
+}
+
+loadTemplates();
+loadSettings();
+loadClips();
+</script>
+</body>
+</html>

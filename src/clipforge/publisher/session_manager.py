@@ -32,26 +32,76 @@ def get_session_dir(sessions_root: Path | str, platform_key: str) -> Path:
     return path
 
 
-def connect_account(sessions_root: Path | str, platform_key: str) -> Path:
-    """Launch an interactive persistent Chromium context for one-time manual login."""
+def is_platform_connected(sessions_root: Path | str, platform_key: str) -> bool:
+    """Check whether a saved persistent Chromium profile or state exists for platform."""
+    root = Path(sessions_root)
+    state_file = root / f"{platform_key}_state.json"
+    profile_dir = root / platform_key / "Default"
+    return state_file.exists() or profile_dir.exists()
+
+
+def launch_persistent_browser(
+    playwright_instance,
+    user_data_dir: Path | str,
+    headless: bool = False,
+    browser_channel: str = "auto",
+):
+    """Launch persistent Chromium context using system Chrome/Edge when preferred, with bundled fallback."""
+    kwargs = {
+        "user_data_dir": str(user_data_dir),
+        "headless": headless,
+        "viewport": {"width": 1280, "height": 850},
+        "args": ["--disable-blink-features=AutomationControlled"],
+    }
+    channels_to_try: list[str | None]
+    if browser_channel in {"chrome", "msedge"}:
+        channels_to_try = [browser_channel, None]
+    elif browser_channel == "auto":
+        channels_to_try = ["chrome", "msedge", None]
+    else:
+        channels_to_try = [None]
+
+    last_err: Exception | None = None
+    for ch in channels_to_try:
+        try:
+            call_kwargs = dict(kwargs)
+            if ch:
+                call_kwargs["channel"] = ch
+            return playwright_instance.chromium.launch_persistent_context(**call_kwargs)
+        except Exception as exc:
+            last_err = exc
+            continue
+    raise RuntimeError(f"Unable to launch browser context: {last_err}")
+
+
+def connect_account(sessions_root: Path | str, platform_key: str, browser_channel: str = "auto", wait_seconds: int = 0) -> Path:
+    """Launch an interactive persistent browser context for one-time manual login."""
     info = PLATFORMS[platform_key]
     session_dir = get_session_dir(sessions_root, platform_key)
 
-    print(f"\nOpening persistent browser for {info['name']}...")
-    print("Log in manually (Google / QR / credentials), then return here and press ENTER.")
-
     with sync_playwright() as p:
-        context = p.chromium.launch_persistent_context(
-            user_data_dir=str(session_dir),
-            headless=False,
-            viewport={"width": 1280, "height": 850},
-            args=["--start-maximized", "--disable-blink-features=AutomationControlled"],
-        )
-        page = context.new_page()
+        context = launch_persistent_browser(p, session_dir, headless=False, browser_channel=browser_channel)
+        page = context.pages[0] if context.pages else context.new_page()
         page.goto(info["url"], wait_until="domcontentloaded", timeout=60000)
-        input(">>> Press ENTER after completing login in browser: ")
+
+        if wait_seconds > 0:
+            # Used by GUI mode: poll until user closes the browser window
+            try:
+                page.wait_for_event("close", timeout=wait_seconds * 1000)
+            except Exception:
+                pass
+        else:
+            print(f"\nOpening persistent browser for {info['name']}...")
+            print("Log in manually, then return here and press ENTER.")
+            input(">>> Press ENTER after completing login in browser: ")
 
         state_file = Path(sessions_root) / f"{platform_key}_state.json"
-        context.storage_state(path=str(state_file))
-        context.close()
+        try:
+            context.storage_state(path=str(state_file))
+        except Exception:
+            pass
+        try:
+            context.close()
+        except Exception:
+            pass
         return session_dir

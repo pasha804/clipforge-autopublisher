@@ -4,6 +4,8 @@ from pathlib import Path
 import time
 from playwright.sync_api import sync_playwright
 
+from .session_manager import launch_persistent_browser
+
 
 def _dismiss_popups(page) -> None:
     for _ in range(3):
@@ -22,6 +24,7 @@ def publish_instagram_reel(
     session_dir: Path | str,
     screenshot_path: Path | str | None = None,
     headless: bool = False,
+    browser_channel: str = "auto",
 ) -> bool:
     """Upload a vertical video as an Instagram Reel."""
     vid = Path(video_path).resolve()
@@ -30,12 +33,7 @@ def publish_instagram_reel(
         raise FileNotFoundError(f"Instagram session directory not found: {sess}")
 
     with sync_playwright() as p:
-        ctx = p.chromium.launch_persistent_context(
-            user_data_dir=str(sess),
-            headless=headless,
-            viewport={"width": 1280, "height": 850},
-            args=["--disable-blink-features=AutomationControlled"],
-        )
+        ctx = launch_persistent_browser(p, sess, headless=headless, browser_channel=browser_channel)
         page = ctx.pages[0] if ctx.pages else ctx.new_page()
         page.goto("https://www.instagram.com/", wait_until="domcontentloaded", timeout=60000)
         time.sleep(4)
