@@ -7,7 +7,7 @@ import subprocess
 from typing import Iterable
 
 from .facecam_locator import FacecamPreset
-from .overlay_gen import render_clip_overlay_png
+from .overlay_gen import BUBBLE_SIZE, BUBBLE_X, BUBBLE_Y, render_circle_mask_png, render_clip_overlay_png
 from .templates import ViralTemplate, get_template
 
 
@@ -254,14 +254,15 @@ def _build_base_layout_parts(
         margin_v = 890
     elif mode == "bubble":
         if preset:
-            cam_filter = f"[0:v]{preset.facecam.to_ffmpeg_crop()},scale=300:300:force_original_aspect_ratio=increase,crop=300:300[cam]"
+            cam_filter = f"[0:v]{preset.facecam.to_ffmpeg_crop()},scale={BUBBLE_SIZE}:{BUBBLE_SIZE}:force_original_aspect_ratio=increase,crop={BUBBLE_SIZE}:{BUBBLE_SIZE},format=rgba[cam_sq]"
         else:
-            cam_filter = "[0:v]crop=iw*0.28:ih*0.42:iw*0.70:ih*0.05,scale=300:300:force_original_aspect_ratio=increase,crop=300:300[cam]"
+            cam_filter = f"[0:v]crop=iw*0.28:ih*0.42:iw*0.70:ih*0.05,scale={BUBBLE_SIZE}:{BUBBLE_SIZE}:force_original_aspect_ratio=increase,crop={BUBBLE_SIZE}:{BUBBLE_SIZE},format=rgba[cam_sq]"
         parts.extend(
             [
                 "[0:v]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920[fullv]",
                 cam_filter,
-                "[fullv][cam]overlay=745:1090[base]",
+                "[cam_sq][2:v]alphamerge[cam_round]",
+                f"[fullv][cam_round]overlay={BUBBLE_X}:{BUBBLE_Y}[base]",
             ]
         )
         margin_v = 360
@@ -311,11 +312,15 @@ def render_vertical_clip(
     clip_dur = max(1.0, float((probe_data.get("format") or {}).get("duration") or 30.0))
 
     overlay_png = out_path.with_suffix(".overlay.png")
+    circle_mask_png = out_path.with_suffix(".circle_mask.png")
     ass_path = out_path.with_suffix(".ass")
     sub_list = list(subtitles or [])
+    uses_circle_mask = tmpl.layout_mode == "bubble"
 
     try:
         render_clip_overlay_png(tmpl, header_top=header_top, header_main=header_main, out_png=overlay_png)
+        if uses_circle_mask:
+            render_circle_mask_png(BUBBLE_SIZE, circle_mask_png)
         parts, margin_v = _build_base_layout_parts(template_id=template_id, preset=preset)
 
         bar_color = _to_ffmpeg_color(tmpl.secondary_hex if tmpl.layout_mode == "podcast" else tmpl.accent_hex)
@@ -343,11 +348,15 @@ def render_vertical_clip(
             str(in_path),
             "-i",
             str(overlay_png),
+        ]
+        if uses_circle_mask:
+            cmd.extend(["-i", str(circle_mask_png)])
+        cmd.extend([
             "-filter_complex",
             fc,
             "-map",
             "[v]",
-        ]
+        ])
         if has_audio:
             cmd.extend(["-map", "[a]", "-c:a", "aac", "-b:a", "192k"])
         cmd.extend(["-c:v", "libx264", "-preset", preset_speed, "-crf", str(crf), "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(out_path)])
@@ -364,6 +373,7 @@ def render_vertical_clip(
         return out_path
     finally:
         overlay_png.unlink(missing_ok=True)
+        circle_mask_png.unlink(missing_ok=True)
         ass_path.unlink(missing_ok=True)
 
 

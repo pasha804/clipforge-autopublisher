@@ -201,7 +201,7 @@ def create_app(data_root: Path | str | None = None, start_scheduler: bool = True
         items = []
         for t in list_templates():
             d = t.to_dict()
-            d["preview_url"] = f"/previews/{t.id}.png?v=21"
+            d["preview_url"] = f"/previews/{t.id}.png?v=30"
             items.append(d)
         return {"templates": items}
 

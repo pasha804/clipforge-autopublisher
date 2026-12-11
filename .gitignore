@@ -45,4 +45,5 @@ checks/
 *.png
 !assets/*.png
 !assets/template_previews/*.png
+!assets/demo_scenes/*.jpg
 !docs/assets/*.png

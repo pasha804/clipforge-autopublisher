@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 from fastapi.testclient import TestClient
 
-from clipforge.editor.renderer import SubtitleCue, build_template_filter_complex, probe_video_info
+from clipforge.editor.renderer import SubtitleCue, build_template_filter_complex, probe_video_info, render_vertical_clip
 from clipforge.editor.templates import list_templates
 from clipforge.studio.server import create_app
 
@@ -118,6 +118,36 @@ class TestEndToEndPipeline(unittest.TestCase):
             info = probe_video_info(out_mp4)
             self.assertEqual(info["width"], 1080)
             self.assertEqual(info["height"], 1920)
+
+    def test_render_vertical_clip_circular_neon_bubble_and_broadcast_overlays(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            tmp_path = Path(tmp)
+            src = tmp_path / "src.mp4"
+            subprocess.run(
+                [
+                    "ffmpeg", "-y", "-f", "lavfi", "-i", "testsrc=duration=1.5:size=1280x720:rate=15",
+                    "-f", "lavfi", "-i", "sine=frequency=440:duration=1.5",
+                    "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", str(src),
+                ],
+                capture_output=True,
+                check=True,
+            )
+            subs = [SubtitleCue(start=0.0, end=1.2, text="YEH EK HABIT SAB BADAL DEGI")]
+            for tid in ("neon_bubble", "hook_card", "breaking_news", "cinematic_noir"):
+                out_mp4 = tmp_path / f"{tid}.mp4"
+                render_vertical_clip(
+                    input_video=src,
+                    output_video=out_mp4,
+                    header_top="PASHA_DEV · STUDIO",
+                    header_main="PRO CLIPPING ENGINE",
+                    template_id=tid,
+                    subtitles=subs,
+                    preset_speed="ultrafast",
+                )
+                self.assertTrue(out_mp4.exists())
+                info = probe_video_info(out_mp4)
+                self.assertEqual(info["width"], 1080)
+                self.assertEqual(info["height"], 1920)
 
 
 if __name__ == "__main__":
