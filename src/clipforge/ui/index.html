@@ -725,7 +725,11 @@
           <input type="text" id="set-remote-sel" placeholder="https://raw.githubusercontent.com/.../selectors.json">
         </div>
       </div>
-      <div style="margin-top:14px;">
+      <div style="margin-top:14px; display:flex; flex-direction:column; gap:10px;">
+        <label class="check-row">
+          <input type="checkbox" id="set-roman-urdu" checked>
+          <span>Auto-convert Urdu/Hindi captions into Roman Urdu (keeps English speech in English)</span>
+        </label>
         <label class="check-row">
           <input type="checkbox" id="set-startup">
           <span>Start ClipForge Studio minimized in Windows System Tray on PC login (keeps Daily Post Queue running automatically)</span>
@@ -859,6 +863,7 @@ async function loadSettings() {
   document.getElementById('set-storage-dir').value = s.storage_dir || '';
   document.getElementById('set-browser').value = s.browser_channel || 'auto';
   document.getElementById('set-remote-sel').value = s.remote_selectors_url || '';
+  document.getElementById('set-roman-urdu').checked = (s.roman_urdu_captions !== false);
   document.getElementById('set-startup').checked = Boolean(s.launch_at_startup);
   document.getElementById('dash-storage-hint').textContent = 'Local Storage Folder: ' + (s.storage_dir || '');
   document.getElementById('sched-slots-hint').textContent = 'Active daily slots: ' + (s.daily_slots || ['17:00', '19:00']).join(', ') + ' (edit in Tab 5)';
@@ -876,6 +881,7 @@ async function saveSettings() {
     storage_dir: document.getElementById('set-storage-dir').value.trim(),
     browser_channel: document.getElementById('set-browser').value,
     remote_selectors_url: document.getElementById('set-remote-sel').value.trim(),
+    roman_urdu_captions: document.getElementById('set-roman-urdu').checked,
     launch_at_startup: document.getElementById('set-startup').checked,
     auto_upload_first_clip: true,
     auto_upload_platforms: ['youtube', 'tiktok'],

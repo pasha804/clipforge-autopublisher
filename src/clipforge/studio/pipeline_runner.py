@@ -7,6 +7,7 @@ import time
 import uuid
 
 from clipforge.ai.gemini_analyzer import analyze_transcript_for_clips
+from clipforge.discovery.roman_urdu import has_non_latin_indic_urdu, romanize_cues_if_needed
 from clipforge.discovery.stream_finder import download_segment, download_subtitles, fetch_stream_metadata
 from clipforge.discovery.subtitle_peaks import parse_vtt_file
 from clipforge.discovery.transcriber import (
@@ -268,6 +269,17 @@ class JobManager:
                 if not seg_cues:
                     self._log(job_id, f"Clip #{idx}: Running offline Whisper transcription for synchronized captions...")
                     seg_cues = transcribe_video_local(raw_seg, model_size="tiny", download_root=self.storage.data_root / "models")
+
+                if settings.get("roman_urdu_captions", True) and any(
+                    has_non_latin_indic_urdu(str(c.get("text", ""))) for c in seg_cues
+                ):
+                    self._log(job_id, f"Clip #{idx}: Converting Hindi/Urdu speech captions into clean Roman Urdu...")
+                    seg_cues = romanize_cues_if_needed(
+                        seg_cues,
+                        api_key=active_key,
+                        provider=ai_provider,
+                        model=settings.get("ai_model", ""),
+                    )
 
                 pop_subtitles = chunk_cues_for_reels(seg_cues, max_words=3, color=tmpl.subtitle_color)
                 write_srt_file(pop_subtitles, out_srt)

@@ -89,6 +89,7 @@ class StudioStorage:
             "daily_slots": ["17:00", "19:00"],
             "launch_at_startup": False,
             "remote_selectors_url": "",
+            "roman_urdu_captions": True,
             "browser_channel": "auto",
             "default_handle": "@thebestinuniverse",
             "onboarding_completed": False,

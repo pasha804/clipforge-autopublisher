@@ -44,6 +44,7 @@ class SettingsPayload(BaseModel):
     daily_slots: list[str] = ["17:00", "19:00"]
     launch_at_startup: bool = False
     remote_selectors_url: str = ""
+    roman_urdu_captions: bool = True
     browser_channel: str = "auto"
     onboarding_completed: bool = False
 
