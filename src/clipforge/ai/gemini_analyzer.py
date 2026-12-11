@@ -338,9 +338,9 @@ def _format_clips_list(
     dur = max(10.0, float(total_duration or 120.0))
     formatted = []
     for idx, item in enumerate(raw_clips[:clip_count], start=1):
-        s = max(0.0, min(dur - 5.0, float(item.get("start_sec", 0))))
+        s = max(0.0, min(dur - min(25.0, dur * 0.8), float(item.get("start_sec", 0))))
         raw_end = float(item.get("end_sec", s + min(48.0, dur)))
-        e = min(dur, max(s + min(15.0, dur - s), raw_end))
+        e = min(dur, max(s + min(22.0, dur - s), raw_end))
         if e - s > 58.0:
             e = min(dur, s + 55.0)
         if dedup_cues:

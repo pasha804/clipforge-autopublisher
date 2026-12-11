@@ -105,39 +105,57 @@ def offline_transliterate_to_roman(text: str) -> str:
     return cleaned
 
 
-def _extract_json_list(raw: str) -> list[str] | None:
+def _extract_indexed_map(raw: str, expected_len: int) -> list[str | None] | None:
     cleaned = raw.strip()
     cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned)
     cleaned = re.sub(r"\s*```$", "", cleaned)
     parsed = json.loads(cleaned)
     if isinstance(parsed, dict) and isinstance(parsed.get("lines"), list):
-        return [str(x).strip() for x in parsed["lines"]]
+        arr = [str(x).strip() for x in parsed["lines"]]
+        return [arr[i] if i < len(arr) else None for i in range(expected_len)]
+    if isinstance(parsed, dict):
+        # Support {"1": "...", "2": "..."} or {"items": {"1": "..."}}
+        src = parsed.get("items") if isinstance(parsed.get("items"), dict) else parsed
+        out: list[str | None] = []
+        hits = 0
+        for i in range(1, expected_len + 1):
+            val = src.get(str(i))
+            if val is not None and str(val).strip():
+                out.append(str(val).strip())
+                hits += 1
+            else:
+                out.append(None)
+        if hits > 0:
+            return out
     if isinstance(parsed, list):
-        return [str(x).strip() for x in parsed]
+        arr = [str(x).strip() for x in parsed]
+        return [arr[i] if i < len(arr) else None for i in range(expected_len)]
     return None
 
 
-def _romanize_lines_via_ai(
+def _romanize_batch_via_ai(
     lines: list[str],
     api_key: str,
     provider: str = "gemini",
     model: str = "",
-) -> list[str] | None:
+) -> list[str | None] | None:
     key = (api_key or "").strip()
     prov = (provider or "gemini").strip().lower()
     if not key or not lines:
         return None
 
-    numbered = "\n".join(f"{idx + 1}. {line}" for idx, line in enumerate(lines))
-    prompt = f"""Convert each numbered caption line below from Hindi/Urdu into natural, clean Pakistani/Indian ROMAN URDU (using ONLY English Latin letters A-Z and basic punctuation).
+    numbered = "\n".join(f'"{idx + 1}": "{line}"' for idx, line in enumerate(lines))
+    prompt = f"""Convert each Hindi/Urdu caption line below into natural, clean Pakistani/Indian ROMAN URDU (English Latin letters A-Z ONLY).
 RULES:
-- If a word or phrase is already English (like Java, memory, RAM, variable, data types), keep it in exact clean English.
-- Convert ALL Hindi (Devanagari) and Urdu (Arabic) words into natural, easy-to-read Roman Urdu (example: "कुछ डेटा टाइप्स ऐसी हैं" -> "Kuch data types aisi hain").
+- Keep ALL English technical/common words in exact clean English spelling (e.g. balance, values, Java, memory, RAM, variable, data types, double, float, int).
+- Convert Hindi/Urdu words into smooth natural Roman Urdu (e.g. "हम बड़ी वैल्यूज का इस्तेमाल किया" -> "Hum bari values ka istemal kiya", "डबल बैलेंस है" -> "Double balance hai").
 - NEVER output any Devanagari or Urdu/Arabic script characters.
-- Return STRICT JSON ONLY as {{"lines": [...]}} with the EXACT same count ({len(lines)}) in the exact same order.
+- Return STRICT JSON object mapping each string index "1" through "{len(lines)}" to its Roman Urdu string.
 
-Lines:
+Input JSON:
+{{
 {numbered}
+}}
 """
 
     if prov == "gemini":
@@ -153,9 +171,9 @@ Lines:
                 if resp.status_code != 200:
                     continue
                 txt = resp.json()["candidates"][0]["content"]["parts"][0]["text"]
-                res_lines = _extract_json_list(txt)
-                if res_lines and len(res_lines) == len(lines):
-                    return res_lines
+                mapped = _extract_indexed_map(txt, len(lines))
+                if mapped:
+                    return mapped
             except Exception:
                 continue
 
@@ -183,12 +201,35 @@ Lines:
                 if resp.status_code != 200:
                     continue
                 txt = resp.json()["choices"][0]["message"]["content"]
-                res_lines = _extract_json_list(txt)
-                if res_lines and len(res_lines) == len(lines):
-                    return res_lines
+                mapped = _extract_indexed_map(txt, len(lines))
+                if mapped:
+                    return mapped
             except Exception:
                 continue
     return None
+
+
+def _romanize_lines_via_ai(
+    lines: list[str],
+    api_key: str,
+    provider: str = "gemini",
+    model: str = "",
+) -> list[str | None] | None:
+    """Process captions in clean batches of 12 with indexed JSON mapping so zero lines are dropped."""
+    if not lines or not (api_key or "").strip():
+        return None
+    batch_size = 12
+    merged: list[str | None] = []
+    any_hit = False
+    for start in range(0, len(lines), batch_size):
+        chunk = lines[start : start + batch_size]
+        res = _romanize_batch_via_ai(chunk, api_key=api_key, provider=provider, model=model)
+        if res:
+            any_hit = True
+            merged.extend(res)
+        else:
+            merged.extend([None] * len(chunk))
+    return merged if any_hit else None
 
 
 def romanize_cues_if_needed(

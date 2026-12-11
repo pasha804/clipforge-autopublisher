@@ -299,14 +299,16 @@ def render_vertical_clip(
     tmpl = get_template(template_id)
 
     probe = subprocess.run(
-        ["ffprobe", "-v", "error", "-select_streams", "a", "-show_entries", "stream=index", "-of", "json", str(in_path)],
+        ["ffprobe", "-v", "error", "-show_entries", "stream=codec_type:format=duration", "-of", "json", str(in_path)],
         stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,
         encoding="utf-8",
         errors="replace",
     )
-    has_audio = bool(json.loads(probe.stdout or "{}").get("streams"))
+    probe_data = json.loads(probe.stdout or "{}")
+    has_audio = any(s.get("codec_type") == "audio" for s in (probe_data.get("streams") or []))
+    clip_dur = max(1.0, float((probe_data.get("format") or {}).get("duration") or 30.0))
 
     overlay_png = out_path.with_suffix(".overlay.png")
     ass_path = out_path.with_suffix(".ass")
@@ -316,14 +318,18 @@ def render_vertical_clip(
         render_clip_overlay_png(tmpl, header_top=header_top, header_main=header_main, out_png=overlay_png)
         parts, margin_v = _build_base_layout_parts(template_id=template_id, preset=preset)
 
+        bar_color = _to_ffmpeg_color(tmpl.secondary_hex if tmpl.layout_mode == "podcast" else tmpl.accent_hex)
+        # Smooth animated retention progress bar growing from 0 -> 1080px along bottom of the clip
+        prog_bar = f"drawbox=x=0:y=1910:w='min(1080,1080*t/{clip_dur:.2f})':h=10:color={bar_color}@0.95:t=fill"
+
         if sub_list:
             hl_color = tmpl.secondary_hex if tmpl.layout_mode == "podcast" else tmpl.accent_hex
             write_ass_file(sub_list, ass_path, highlight_color=hl_color, margin_v=margin_v)
             ass_esc = str(ass_path.resolve()).replace("\\", "/").replace(":", "\\:").replace("'", "\\'")
             parts.append("[base][1:v]overlay=0:0[ov]")
-            parts.append(f"[ov]ass='{ass_esc}'[v]")
+            parts.append(f"[ov]{prog_bar},ass='{ass_esc}'[v]")
         else:
-            parts.append("[base][1:v]overlay=0:0[v]")
+            parts.append(f"[base][1:v]overlay=0:0,{prog_bar}[v]")
 
         fc = ";".join(parts)
         if has_audio:
