@@ -1,4 +1,4 @@
-"""BYOK Gemini Free API integration + local heuristic fallback for clip selection & SEO."""
+"""Multi-provider BYOK AI engine (Gemini, Groq, OpenRouter) + local heuristic fallback."""
 
 import json
 import re
@@ -9,32 +9,87 @@ from clipforge.publisher.seo_pack import generate_seo_pack
 
 
 GEMINI_MODELS = ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-2.5-flash-lite"]
+GROQ_MODELS = ["llama-3.3-70b-versatile", "llama-3.1-8b-instant"]
+OPENROUTER_MODELS = [
+    "meta-llama/llama-3.3-70b-instruct:free",
+    "google/gemini-2.0-flash-exp:free",
+    "openai/gpt-4o-mini",
+]
+
+PROVIDER_META = {
+    "gemini": {"label": "Google Gemini (Free AI Studio)", "models": GEMINI_MODELS},
+    "groq": {"label": "Groq Cloud (Free Llama 3.3)", "models": GROQ_MODELS},
+    "openrouter": {"label": "OpenRouter (Free & Pro Models)", "models": OPENROUTER_MODELS},
+}
 
 
 def verify_gemini_api_key(api_key: str) -> tuple[bool, str]:
     """Ping Gemini generateContent endpoint with a minimal token prompt to validate buyer's key."""
+    return verify_ai_api_key("gemini", api_key)
+
+
+def verify_ai_api_key(provider: str, api_key: str, model: str = "") -> tuple[bool, str]:
+    """Validate an API key against Gemini, Groq, or OpenRouter with minimal token ping."""
+    prov = (provider or "gemini").strip().lower()
     key = (api_key or "").strip()
     if not key:
         return False, "API key is empty."
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={key}"
-    payload = {"contents": [{"parts": [{"text": "Reply OK"}]}], "generationConfig": {"maxOutputTokens": 8}}
-    try:
-        resp = httpx.post(url, json=payload, timeout=15.0)
-        if resp.status_code == 200:
-            return True, "Connected to Gemini API (gemini-2.5-flash ready)."
-        # Fallback try 2.0-flash
-        url2 = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key={key}"
-        resp2 = httpx.post(url2, json=payload, timeout=15.0)
-        if resp2.status_code == 200:
-            return True, "Connected to Gemini API (gemini-2.0-flash ready)."
-        err_msg = resp.json().get("error", {}).get("message", resp.text[:180])
-        return False, f"HTTP {resp.status_code}: {err_msg}"
-    except Exception as exc:
-        return False, f"Network error: {exc}"
+
+    if prov == "gemini":
+        candidates = [model.strip()] if model.strip() else GEMINI_MODELS[:2]
+        payload = {"contents": [{"parts": [{"text": "Reply OK"}]}], "generationConfig": {"maxOutputTokens": 8}}
+        last_status = 0
+        last_err = ""
+        for m in candidates:
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{m}:generateContent?key={key}"
+            try:
+                resp = httpx.post(url, json=payload, timeout=15.0)
+                if resp.status_code == 200:
+                    return True, f"Connected to Gemini API ({m} ready)."
+                last_status = resp.status_code
+                last_err = resp.json().get("error", {}).get("message", resp.text[:180])
+            except Exception as exc:
+                return False, f"Network error: {exc}"
+        return False, f"HTTP {last_status}: {last_err}"
+
+    if prov in ("groq", "openrouter"):
+        endpoint = (
+            "https://api.groq.com/openai/v1/chat/completions"
+            if prov == "groq"
+            else "https://openrouter.ai/api/v1/chat/completions"
+        )
+        default_model = GROQ_MODELS[0] if prov == "groq" else OPENROUTER_MODELS[0]
+        chosen_model = model.strip() or default_model
+        headers = {
+            "Authorization": f"Bearer {key}",
+            "Content-Type": "application/json",
+        }
+        if prov == "openrouter":
+            headers["HTTP-Referer"] = "https://github.com/pasha804/clipforge-autopublisher"
+            headers["X-Title"] = "ClipForge Studio"
+        payload = {
+            "model": chosen_model,
+            "messages": [{"role": "user", "content": "Reply OK"}],
+            "max_tokens": 8,
+        }
+        try:
+            resp = httpx.post(endpoint, headers=headers, json=payload, timeout=15.0)
+            if resp.status_code == 200:
+                return True, f"Connected to {prov.title()} ({chosen_model} ready)."
+            err = resp.text[:180]
+            try:
+                err = resp.json().get("error", {}).get("message", err)
+            except Exception:
+                pass
+            return False, f"HTTP {resp.status_code}: {err}"
+        except Exception as exc:
+            return False, f"Network error: {exc}"
+
+    return False, f"Unsupported AI provider '{provider}'."
 
 
 def compress_transcript_for_llm(cues: list[dict], max_chars: int = 18000) -> str:
-    """Format timestamped transcript compactly so an entire stream fits in 1 free Gemini request."""
+    """Format timestamped transcript compactly so an entire stream fits in 1 request."""
     if not cues:
         return ""
     lines = []
@@ -59,7 +114,45 @@ def _extract_json_payload(raw_text: str) -> dict | list:
     cleaned = raw_text.strip()
     cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned)
     cleaned = re.sub(r"\s*```$", "", cleaned)
+    start_idx = cleaned.find("{")
+    if start_idx > 0 and cleaned.endswith("}"):
+        cleaned = cleaned[start_idx:]
     return json.loads(cleaned)
+
+
+def _format_clips_list(
+    raw_clips: list,
+    clip_count: int,
+    streamer: str,
+    game: str,
+    total_duration: float,
+) -> list[dict]:
+    dur = max(10.0, float(total_duration or 120.0))
+    formatted = []
+    for idx, item in enumerate(raw_clips[:clip_count], start=1):
+        s = max(0.0, min(dur - 5.0, float(item.get("start_sec", 0))))
+        raw_end = float(item.get("end_sec", s + min(48.0, dur)))
+        e = min(dur, max(s + min(15.0, dur - s), raw_end))
+        if e - s > 58.0:
+            e = min(dur, s + 55.0)
+        hook = str(item.get("hook", "Wait for the ending!")).strip()
+        fallback_pack = generate_seo_pack(streamer=streamer, game=game, hook=hook)
+        formatted.append(
+            {
+                "clip_index": idx,
+                "start_sec": round(s, 1),
+                "end_sec": round(e, 1),
+                "hook": hook,
+                "header_top": f"{streamer.upper()} · {game.upper()}",
+                "header_main": str(item.get("header_main") or hook[:32]).upper(),
+                "reason": str(item.get("reason", "AI-selected viral moment")),
+                "youtube_title": str(item.get("youtube_title") or fallback_pack["youtube_title"])[:100],
+                "youtube_description": str(item.get("youtube_description") or fallback_pack["youtube_description"]),
+                "tiktok_caption": str(item.get("tiktok_caption") or fallback_pack["tiktok_caption"]),
+                "instagram_caption": str(item.get("instagram_caption") or fallback_pack["instagram_caption"]),
+            }
+        )
+    return formatted
 
 
 def _local_fallback_clips(
@@ -73,11 +166,13 @@ def _local_fallback_clips(
     peaks = find_peak_moments(cues, dedup_window_seconds=60)
     selected = peaks[:clip_count]
 
-    # If transcript has fewer peaks, evenly sample 48s windows across duration
-    dur = max(60.0, float(total_duration or 120.0))
+    dur = max(12.0, float(total_duration or 120.0))
+    seg_len = min(48.0, max(10.0, dur / max(1, clip_count) * 0.9))
+
     while len(selected) < clip_count:
         idx = len(selected)
-        start_s = min(max(0.0, dur - 50.0), (dur / (clip_count + 1)) * (idx + 1))
+        step = dur / max(1, clip_count)
+        start_s = min(max(0.0, dur - seg_len), idx * step)
         selected.append(
             {
                 "start_sec": start_s,
@@ -88,10 +183,10 @@ def _local_fallback_clips(
 
     clips = []
     for idx, p in enumerate(selected[:clip_count], start=1):
-        start_sec = max(0.0, float(p["start_sec"]) - 5.0)
-        end_sec = min(dur, start_sec + 48.0)
-        if end_sec - start_sec < 20.0:
-            end_sec = min(dur, start_sec + 35.0)
+        start_sec = max(0.0, float(p["start_sec"]) - (5.0 if dur > 40.0 else 0.0))
+        if start_sec >= dur - 6.0:
+            start_sec = max(0.0, dur - seg_len)
+        end_sec = min(dur, start_sec + seg_len)
         hook = str(p.get("text", "Insane Viral Moment!")).strip()[:65]
         pack = generate_seo_pack(streamer=streamer, game=game, hook=hook)
         clips.append(
@@ -117,17 +212,20 @@ def analyze_transcript_for_clips(
     clip_count: int = 4,
     total_duration: float = 600.0,
     api_key: str = "",
+    provider: str = "gemini",
+    model: str = "",
 ) -> dict:
-    """Use user's free Gemini API key to select N viral clips + SEO metadata, with local fallback."""
+    """Select top N viral clips + SEO metadata via Gemini, Groq, OpenRouter, or offline fallback."""
     key = (api_key or "").strip()
+    prov = (provider or "gemini").strip().lower()
     if not key or not cues:
         return _local_fallback_clips(cues, video_title, streamer, game, clip_count, total_duration)
 
     transcript_text = compress_transcript_for_llm(cues)
-    prompt = f"""You are an elite viral short-form editor for YouTube Shorts and TikTok.
+    prompt = f"""You are an elite viral short-form editor for YouTube Shorts, TikTok, and Instagram Reels.
 Analyze the following timestamped transcript from "{video_title}" (Streamer/Creator: {streamer}, Topic/Game: {game}, Total Duration: {int(total_duration)}s).
 
-Pick the EXACT TOP {clip_count} non-overlapping, funniest, most shocking, or highest-retention moments (each 35 to 55 seconds long).
+Pick the EXACT TOP {clip_count} non-overlapping, funniest, most shocking, or highest-retention moments (each 35 to 55 seconds long, or fitted inside Total Duration if shorter).
 Return STRICT JSON ONLY with this structure:
 {{
   "clips": [
@@ -149,49 +247,63 @@ Transcript:
 {transcript_text}
 """
 
-    for model in GEMINI_MODELS:
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={key}"
-        payload = {
-            "contents": [{"parts": [{"text": prompt}]}],
-            "generationConfig": {"temperature": 0.4, "responseMimeType": "application/json"},
-        }
-        try:
-            resp = httpx.post(url, json=payload, timeout=45.0)
-            if resp.status_code != 200:
-                continue
-            data = resp.json()
-            text_out = data["candidates"][0]["content"]["parts"][0]["text"]
-            parsed = _extract_json_payload(text_out)
-            raw_clips = parsed.get("clips", []) if isinstance(parsed, dict) else parsed
-            if not raw_clips:
+    if prov == "gemini":
+        candidates = [model.strip()] if model.strip() else GEMINI_MODELS
+        for m in candidates:
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{m}:generateContent?key={key}"
+            payload = {
+                "contents": [{"parts": [{"text": prompt}]}],
+                "generationConfig": {"temperature": 0.4, "responseMimeType": "application/json"},
+            }
+            try:
+                resp = httpx.post(url, json=payload, timeout=45.0)
+                if resp.status_code != 200:
+                    continue
+                data = resp.json()
+                text_out = data["candidates"][0]["content"]["parts"][0]["text"]
+                parsed = _extract_json_payload(text_out)
+                raw_clips = parsed.get("clips", []) if isinstance(parsed, dict) else parsed
+                if raw_clips:
+                    formatted = _format_clips_list(raw_clips, clip_count, streamer, game, total_duration)
+                    if formatted:
+                        return {"engine": f"gemini:{m}", "clips": formatted}
+            except Exception:
                 continue
 
-            formatted = []
-            for idx, item in enumerate(raw_clips[:clip_count], start=1):
-                s = max(0.0, float(item.get("start_sec", 0)))
-                e = min(float(total_duration or s + 50), max(s + 20.0, float(item.get("end_sec", s + 48))))
-                if e - s > 58.0:
-                    e = s + 55.0
-                hook = str(item.get("hook", "Wait for the ending!")).strip()
-                fallback_pack = generate_seo_pack(streamer=streamer, game=game, hook=hook)
-                formatted.append(
-                    {
-                        "clip_index": idx,
-                        "start_sec": round(s, 1),
-                        "end_sec": round(e, 1),
-                        "hook": hook,
-                        "header_top": f"{streamer.upper()} · {game.upper()}",
-                        "header_main": str(item.get("header_main") or hook[:32]).upper(),
-                        "reason": str(item.get("reason", "AI-selected viral moment")),
-                        "youtube_title": str(item.get("youtube_title") or fallback_pack["youtube_title"])[:100],
-                        "youtube_description": str(item.get("youtube_description") or fallback_pack["youtube_description"]),
-                        "tiktok_caption": str(item.get("tiktok_caption") or fallback_pack["tiktok_caption"]),
-                        "instagram_caption": str(item.get("instagram_caption") or fallback_pack["instagram_caption"]),
-                    }
-                )
-            if formatted:
-                return {"engine": f"gemini:{model}", "clips": formatted}
-        except Exception:
-            continue
+    elif prov in ("groq", "openrouter"):
+        endpoint = (
+            "https://api.groq.com/openai/v1/chat/completions"
+            if prov == "groq"
+            else "https://openrouter.ai/api/v1/chat/completions"
+        )
+        candidates = [model.strip()] if model.strip() else (GROQ_MODELS if prov == "groq" else OPENROUTER_MODELS)
+        headers = {
+            "Authorization": f"Bearer {key}",
+            "Content-Type": "application/json",
+        }
+        if prov == "openrouter":
+            headers["HTTP-Referer"] = "https://github.com/pasha804/clipforge-autopublisher"
+            headers["X-Title"] = "ClipForge Studio"
+        for m in candidates:
+            payload = {
+                "model": m,
+                "messages": [{"role": "user", "content": prompt}],
+                "temperature": 0.4,
+            }
+            if prov == "groq":
+                payload["response_format"] = {"type": "json_object"}
+            try:
+                resp = httpx.post(endpoint, headers=headers, json=payload, timeout=45.0)
+                if resp.status_code != 200:
+                    continue
+                text_out = resp.json()["choices"][0]["message"]["content"]
+                parsed = _extract_json_payload(text_out)
+                raw_clips = parsed.get("clips", []) if isinstance(parsed, dict) else parsed
+                if raw_clips:
+                    formatted = _format_clips_list(raw_clips, clip_count, streamer, game, total_duration)
+                    if formatted:
+                        return {"engine": f"{prov}:{m}", "clips": formatted}
+            except Exception:
+                continue
 
     return _local_fallback_clips(cues, video_title, streamer, game, clip_count, total_duration)

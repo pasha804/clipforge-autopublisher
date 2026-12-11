@@ -20,7 +20,14 @@ def fetch_stream_metadata(url: str, max_comments: int = 80) -> dict:
         f"youtube:max_comments={max_comments},all,{max_comments},0",
         url,
     ]
-    proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", check=True)
+    proc = subprocess.run(
+        cmd,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=True,
+    )
     data = json.loads(proc.stdout)
 
     timestamp_hints = []
@@ -65,7 +72,7 @@ def download_subtitles(url: str, out_dir: Path | str, sub_langs: str = "en,hi-or
         out_tmpl,
         url,
     ]
-    subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8")
+    subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8")
     return sorted(dest.glob("subs*.vtt"))
 
 
@@ -76,6 +83,7 @@ def download_segment(url: str, start_ts: str, end_ts: str, output_file: Path | s
     if Path(url).exists():
         cmd = [
             "ffmpeg",
+            "-nostdin",
             "-y",
             "-ss",
             str(start_ts),
@@ -91,7 +99,7 @@ def download_segment(url: str, start_ts: str, end_ts: str, output_file: Path | s
             "aac",
             str(out_path),
         ]
-        subprocess.run(cmd, check=True)
+        subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, check=True)
         return out_path
 
     section_spec = f"*{start_ts}-{end_ts}"
@@ -105,5 +113,5 @@ def download_segment(url: str, start_ts: str, end_ts: str, output_file: Path | s
         str(out_path),
         url,
     ]
-    subprocess.run(cmd, check=True)
+    subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, check=True)
     return out_path

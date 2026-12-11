@@ -18,6 +18,7 @@ from clipforge.discovery.transcriber import (
 from clipforge.editor.facecam_locator import load_preset
 from clipforge.editor.renderer import extract_thumbnail, probe_video_info, render_vertical_clip
 from clipforge.editor.templates import get_template
+from clipforge.publisher.facebook_reels import publish_facebook_post
 from clipforge.publisher.instagram_reels import publish_instagram_reel
 from clipforge.publisher.seo_pack import write_post_pack_markdown
 from clipforge.publisher.session_manager import get_session_dir, is_platform_connected
@@ -85,6 +86,16 @@ def publish_clip_to_platforms(
                     screenshot_path=shot,
                     headless=headless,
                     browser_channel=browser_ch,
+                )
+            elif plat == "facebook":
+                ok = publish_facebook_post(
+                    video_path,
+                    clip["instagram_caption"],
+                    sess,
+                    screenshot_path=shot,
+                    headless=headless,
+                    browser_channel=browser_ch,
+                    remote_selectors_url=settings.get("remote_selectors_url", ""),
                 )
             storage.record_upload_result(clip_id, plat, bool(ok), "Upload verified" if ok else "Upload incomplete")
             results[plat] = "uploaded" if ok else "failed"
@@ -183,9 +194,11 @@ class JobManager:
 
             if is_local:
                 info = probe_video_info(source_url)
-                duration = max(30.0, info["duration"])
-                self._log(job_id, f"Local video probed ({info['width']}x{info['height']}, {duration:.1f}s). Transcribing locally...")
-                cues = transcribe_video_local(source_url, model_size="tiny", download_root=self.storage.data_root / "models")
+                duration = max(12.0, info["duration"])
+                models_dir = self.storage.data_root / "models"
+                first_time_note = "" if (models_dir.exists() and any(models_dir.iterdir())) else " (first-time offline Whisper download ~75 MB)"
+                self._log(job_id, f"Local video probed ({info['width']}x{info['height']}, {duration:.1f}s). Transcribing locally{first_time_note}...")
+                cues = transcribe_video_local(source_url, model_size="tiny", download_root=models_dir)
             else:
                 meta = fetch_stream_metadata(source_url, max_comments=60)
                 video_title = meta.get("title") or video_title
@@ -201,6 +214,13 @@ class JobManager:
                     self._log(job_id, "No VTT captions found on VOD; will transcribe downloaded clips offline.")
 
             self._update(job_id, stage="AI Selecting Viral Moments & Writing SEO", progress=35)
+            ai_provider = settings.get("ai_provider", "gemini")
+            provider_key_map = {
+                "gemini": settings.get("gemini_api_key", ""),
+                "groq": settings.get("groq_api_key", ""),
+                "openrouter": settings.get("openrouter_api_key", ""),
+            }
+            active_key = provider_key_map.get(ai_provider, "") or settings.get("gemini_api_key", "")
             analysis = analyze_transcript_for_clips(
                 cues=cues,
                 video_title=video_title,
@@ -208,7 +228,9 @@ class JobManager:
                 game=game,
                 clip_count=clip_count,
                 total_duration=duration,
-                api_key=settings.get("gemini_api_key", ""),
+                api_key=active_key,
+                provider=ai_provider,
+                model=settings.get("ai_model", ""),
             )
             self._log(job_id, f"Clip selection complete via [{analysis['engine']}]: {len(analysis['clips'])} clips planned.")
 

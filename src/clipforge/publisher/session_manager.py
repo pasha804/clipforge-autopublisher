@@ -1,6 +1,8 @@
-"""Persistent Playwright browser session manager for YouTube, TikTok, and Instagram."""
+"""Persistent Playwright browser session manager for YouTube, TikTok, Instagram, and Facebook."""
 
+import json
 from pathlib import Path
+import shutil
 from playwright.sync_api import sync_playwright
 
 
@@ -20,6 +22,11 @@ PLATFORMS = {
         "verify_url": "https://studio.youtube.com",
         "name": "YouTube Studio",
     },
+    "facebook": {
+        "url": "https://www.facebook.com/",
+        "verify_url": "https://www.facebook.com/",
+        "name": "Facebook",
+    },
 }
 
 
@@ -33,11 +40,44 @@ def get_session_dir(sessions_root: Path | str, platform_key: str) -> Path:
 
 
 def is_platform_connected(sessions_root: Path | str, platform_key: str) -> bool:
-    """Check whether a saved persistent Chromium profile or state exists for platform."""
+    """Check whether a non-empty persisted Playwright storage state or Chromium profile exists."""
     root = Path(sessions_root)
     state_file = root / f"{platform_key}_state.json"
-    profile_dir = root / platform_key / "Default"
-    return state_file.exists() or profile_dir.exists()
+    if state_file.exists():
+        try:
+            data = json.loads(state_file.read_text(encoding="utf-8"))
+            if data.get("cookies") or data.get("origins"):
+                return True
+        except Exception:
+            pass
+
+    default_dir = root / platform_key / "Default"
+    if default_dir.exists():
+        cookie_markers = [
+            default_dir / "Cookies",
+            default_dir / "Network" / "Cookies",
+            default_dir / "Local Storage",
+            default_dir / "Preferences",
+        ]
+        return any(m.exists() for m in cookie_markers)
+    return False
+
+
+def disconnect_account(sessions_root: Path | str, platform_key: str) -> bool:
+    """Clear saved browser session and storage state for a platform."""
+    if platform_key not in PLATFORMS:
+        raise ValueError(f"Unsupported platform '{platform_key}'")
+    root = Path(sessions_root)
+    state_file = root / f"{platform_key}_state.json"
+    profile_dir = root / platform_key
+    removed = False
+    if state_file.exists():
+        state_file.unlink()
+        removed = True
+    if profile_dir.exists():
+        shutil.rmtree(profile_dir, ignore_errors=True)
+        removed = True
+    return removed
 
 
 def launch_persistent_browser(
@@ -74,8 +114,13 @@ def launch_persistent_browser(
     raise RuntimeError(f"Unable to launch browser context: {last_err}")
 
 
-def connect_account(sessions_root: Path | str, platform_key: str, browser_channel: str = "auto", wait_seconds: int = 0) -> Path:
-    """Launch an interactive persistent browser context for one-time manual login."""
+def connect_account(
+    sessions_root: Path | str,
+    platform_key: str,
+    browser_channel: str = "auto",
+    wait_seconds: int = 0,
+) -> Path:
+    """Launch an interactive persistent browser context for permanent one-time manual login."""
     info = PLATFORMS[platform_key]
     session_dir = get_session_dir(sessions_root, platform_key)
 
@@ -85,7 +130,6 @@ def connect_account(sessions_root: Path | str, platform_key: str, browser_channe
         page.goto(info["url"], wait_until="domcontentloaded", timeout=60000)
 
         if wait_seconds > 0:
-            # Used by GUI mode: poll until user closes the browser window
             try:
                 page.wait_for_event("close", timeout=wait_seconds * 1000)
             except Exception:

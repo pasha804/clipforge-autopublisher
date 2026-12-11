@@ -1,0 +1,184 @@
+"""Background daily/custom post queue worker for Facebook, TikTok, Instagram, and YouTube."""
+
+from datetime import datetime, timedelta
+from pathlib import Path
+import threading
+import time
+
+from clipforge.publisher.facebook_reels import publish_facebook_post
+from clipforge.publisher.instagram_reels import publish_instagram_reel
+from clipforge.publisher.session_manager import get_session_dir, is_platform_connected
+from clipforge.publisher.tiktok import publish_tiktok
+from clipforge.publisher.youtube_shorts import publish_youtube_short
+from clipforge.studio.storage import StudioStorage
+
+
+def assign_next_daily_slot(
+    daily_slots: list[str],
+    existing_posts: list[dict],
+    now: datetime | None = None,
+) -> str:
+    """Pick the earliest upcoming daily HH:MM slot not already booked by a pending/posted queue item."""
+    ref = now or datetime.now()
+    normalized_slots = []
+    for raw in (daily_slots or ["17:00", "19:00"]):
+        parts = str(raw).strip().split(":")
+        if len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit():
+            h, m = int(parts[0]), int(parts[1])
+            if 0 <= h <= 23 and 0 <= m <= 59:
+                normalized_slots.append((h, m))
+    if not normalized_slots:
+        normalized_slots = [(17, 0), (19, 0)]
+    normalized_slots = sorted(set(normalized_slots))
+
+    taken = {
+        str(p.get("scheduled_at", ""))[:16]
+        for p in existing_posts
+        if p.get("status") in ("pending", "running", "posted")
+    }
+
+    for day_offset in range(0, 60):
+        day = ref.date() + timedelta(days=day_offset)
+        for h, m in normalized_slots:
+            candidate_dt = datetime(day.year, day.month, day.day, h, m)
+            if candidate_dt <= ref:
+                continue
+            slot_str = candidate_dt.strftime("%Y-%m-%dT%H:%M")
+            if slot_str not in taken:
+                return slot_str
+    return (ref + timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M")
+
+
+def _parse_schedule_dt(value: str) -> datetime | None:
+    raw = (value or "").strip()
+    if not raw:
+        return None
+    for fmt in ("%Y-%m-%dT%H:%M", "%Y-%m-%d %H:%M", "%Y-%m-%dT%H:%M:%S"):
+        try:
+            return datetime.strptime(raw[:19], fmt)
+        except ValueError:
+            continue
+    return None
+
+
+class SchedulerWorker:
+    """Polls scheduled social queue and auto-publishes due media+caption posts."""
+
+    def __init__(self, storage: StudioStorage, poll_interval: float = 25.0):
+        self.storage = storage
+        self.poll_interval = poll_interval
+        self._stop_evt = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._run_lock = threading.Lock()
+
+    def start(self) -> None:
+        if self._thread and self._thread.is_alive():
+            return
+        self._stop_evt.clear()
+        self._thread = threading.Thread(target=self._loop, daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop_evt.set()
+
+    def _loop(self) -> None:
+        while not self._stop_evt.is_set():
+            try:
+                self.process_due_posts()
+            except Exception:
+                pass
+            self._stop_evt.wait(self.poll_interval)
+
+    def publish_post_item(self, post: dict) -> dict:
+        settings = self.storage.load_settings()
+        sess_root = Path(settings["sessions_dir"])
+        browser_ch = settings.get("browser_channel", "auto")
+        remote_sel = settings.get("remote_selectors_url", "")
+        media_path = Path(post["media_path"])
+        caption = post.get("caption", "")
+
+        post["status"] = "running"
+        self.storage.upsert_scheduled_post(post)
+
+        results: dict = {}
+        any_ok = False
+        for plat in post.get("platforms", []):
+            if not is_platform_connected(sess_root, plat):
+                results[plat] = {"status": "failed", "detail": f"Account not connected ({plat})"}
+                continue
+            sess = get_session_dir(sess_root, plat)
+            shot = media_path.with_name(f"{media_path.stem}_{plat}_sched_proof.png")
+            try:
+                ok = False
+                if plat == "facebook":
+                    ok = publish_facebook_post(
+                        media_path,
+                        caption,
+                        sess,
+                        screenshot_path=shot,
+                        browser_channel=browser_ch,
+                        remote_selectors_url=remote_sel,
+                    )
+                elif plat == "tiktok":
+                    ok = publish_tiktok(
+                        media_path,
+                        caption,
+                        sess,
+                        screenshot_path=shot,
+                        browser_channel=browser_ch,
+                    )
+                elif plat == "instagram":
+                    ok = publish_instagram_reel(
+                        media_path,
+                        caption,
+                        sess,
+                        screenshot_path=shot,
+                        browser_channel=browser_ch,
+                    )
+                elif plat == "youtube":
+                    title = caption.splitlines()[0][:95] if caption.strip() else "Daily Short #Shorts"
+                    ok = publish_youtube_short(
+                        media_path,
+                        title,
+                        caption,
+                        sess,
+                        screenshot_path=shot,
+                        browser_channel=browser_ch,
+                    )
+                any_ok = any_ok or bool(ok)
+                results[plat] = {
+                    "status": "posted" if ok else "failed",
+                    "detail": "Posted automatically" if ok else "Upload incomplete",
+                    "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M"),
+                }
+            except Exception as exc:
+                results[plat] = {"status": "failed", "detail": str(exc)}
+
+        post["results"] = results
+        post["status"] = "posted" if any_ok else "failed"
+        post["last_run_at"] = datetime.now().strftime("%Y-%m-%d %H:%M")
+        return self.storage.upsert_scheduled_post(post)
+
+    def process_due_posts(self, now: datetime | None = None) -> list[str]:
+        if not self._run_lock.acquire(blocking=False):
+            return []
+        processed: list[str] = []
+        try:
+            ref = now or datetime.now()
+            for post in self.storage.list_scheduled_posts():
+                if post.get("status") != "pending":
+                    continue
+                due_dt = _parse_schedule_dt(post.get("scheduled_at", ""))
+                if not due_dt or due_dt > ref:
+                    continue
+                if not Path(post.get("media_path", "")).exists():
+                    post["status"] = "failed"
+                    post["results"] = {"error": {"status": "failed", "detail": "Media file missing on disk"}}
+                    self.storage.upsert_scheduled_post(post)
+                    processed.append(post["id"])
+                    continue
+                self.publish_post_item(post)
+                processed.append(post["id"])
+        finally:
+            self._run_lock.release()
+        return processed

@@ -1,0 +1,65 @@
+{
+  "version": "2.1.0",
+  "youtube": {
+    "studio_url": "https://studio.youtube.com/channel/UC/videos/short",
+    "create_btn": ["#create-icon", "button#create-icon", "[aria-label='Create']"],
+    "upload_menu_text": "Upload videos",
+    "file_input": ["input[type='file']"],
+    "title_input": ["#textbox[aria-label*='title']", "#title-textarea #textbox"],
+    "desc_input": ["#description-textarea #textbox", "#textbox[aria-label*='description']"],
+    "not_for_kids": ["tp-yt-paper-radio-button[name='VIDEO_MADE_FOR_KIDS_NOT_MFK']"],
+    "next_btn": ["#next-button"],
+    "public_radio": ["tp-yt-paper-radio-button[name='PUBLIC']", "[name='PUBLIC']"],
+    "done_btn": ["#done-button"]
+  },
+  "tiktok": {
+    "upload_url": "https://www.tiktok.com/creator-center/upload",
+    "manage_url": "https://www.tiktok.com/tiktokstudio/content",
+    "file_input": ["input[type='file']"],
+    "caption_box": ["[contenteditable='true']", "div.public-DraftEditor-content"],
+    "post_btn": ["button:has-text('Post')"],
+    "confirm_btn": ["button:has-text('Post now')", "button:has-text('Confirm')"]
+  },
+  "instagram": {
+    "home_url": "https://www.instagram.com/",
+    "create_btn": [
+      "svg[aria-label='New post']",
+      "svg[aria-label='Create']",
+      "span:has-text('Create')",
+      "div[role='button']:has-text('Create')"
+    ],
+    "file_input": ["input[type='file']"],
+    "caption_box": [
+      "div[aria-label*='Write a caption']",
+      "div[aria-label*='caption']",
+      "div[contenteditable='true']"
+    ],
+    "share_btn": ["div[role='button']:has-text('Share')", "button:has-text('Share')"]
+  },
+  "facebook": {
+    "home_url": "https://www.facebook.com/",
+    "reels_url": "https://www.facebook.com/reels/create",
+    "composer_trigger": [
+      "div[role='button']:has-text(\"What's on your mind\")",
+      "span:has-text(\"What's on your mind\")",
+      "div[aria-label*='Create a post']"
+    ],
+    "photo_video_btn": [
+      "div[aria-label='Photo/video']",
+      "span:has-text('Photo/video')"
+    ],
+    "file_input": ["input[type='file']"],
+    "caption_box": [
+      "div[role='dialog'] div[contenteditable='true']",
+      "div[aria-label*='Describe your reel']",
+      "div[contenteditable='true'][role='textbox']"
+    ],
+    "next_btn": ["div[role='button']:has-text('Next')", "button:has-text('Next')"],
+    "post_btn": [
+      "div[aria-label='Post'][role='button']",
+      "div[role='dialog'] div[role='button']:has-text('Post')",
+      "div[role='button']:has-text('Publish')",
+      "button:has-text('Post')"
+    ]
+  }
+}

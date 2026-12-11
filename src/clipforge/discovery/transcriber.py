@@ -64,7 +64,8 @@ def transcribe_video_local(video_path: Path | str, model_size: str = "tiny", dow
     wav_path = vid.with_suffix(".tmp16k.wav")
     try:
         subprocess.run(
-            ["ffmpeg", "-y", "-i", str(vid), "-vn", "-ac", "1", "-ar", "16000", str(wav_path)],
+            ["ffmpeg", "-nostdin", "-y", "-i", str(vid), "-vn", "-ac", "1", "-ar", "16000", str(wav_path)],
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             check=True,
         )

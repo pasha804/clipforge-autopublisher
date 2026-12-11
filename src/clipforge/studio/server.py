@@ -1,30 +1,60 @@
-"""FastAPI backend server for ClipForge Studio Desktop Application."""
+"""FastAPI backend server for ClipForge Studio v2.1 Desktop & Commercial Suite."""
 
+from datetime import datetime, timezone
+import os
 from pathlib import Path
+import shutil
+import sys
 import threading
-from fastapi import FastAPI, HTTPException
+import uuid
+from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from clipforge.ai.gemini_analyzer import verify_gemini_api_key
+from clipforge.ai.gemini_analyzer import PROVIDER_META, verify_ai_api_key, verify_gemini_api_key
 from clipforge.editor.preview_gen import generate_all_previews
 from clipforge.editor.templates import list_templates
-from clipforge.publisher.session_manager import PLATFORMS, connect_account, is_platform_connected
+from clipforge.publisher.session_manager import (
+    PLATFORMS,
+    connect_account,
+    disconnect_account,
+    is_platform_connected,
+)
+from clipforge.studio.licensing import get_machine_fingerprint, verify_license_key
 from clipforge.studio.pipeline_runner import JobManager, publish_clip_to_platforms
+from clipforge.studio.scheduler_worker import SchedulerWorker, assign_next_daily_slot
 from clipforge.studio.storage import StudioStorage, get_app_base_dir
 
 
 class SettingsPayload(BaseModel):
+    ai_provider: str = "gemini"
+    ai_model: str = ""
     gemini_api_key: str = ""
+    groq_api_key: str = ""
+    openrouter_api_key: str = ""
     storage_dir: str = ""
     auto_upload_first_clip: bool = True
-    auto_upload_platforms: list[str] = ["youtube", "tiktok", "instagram"]
+    auto_upload_platforms: list[str] = ["youtube", "tiktok"]
+    daily_slots: list[str] = ["17:00", "19:00"]
+    launch_at_startup: bool = False
+    remote_selectors_url: str = ""
     browser_channel: str = "auto"
+    onboarding_completed: bool = False
 
 
 class GeminiTestPayload(BaseModel):
     api_key: str
+
+
+class AITestPayload(BaseModel):
+    provider: str = "gemini"
+    api_key: str
+    model: str = ""
+
+
+class LicenseActivatePayload(BaseModel):
+    license_key: str
 
 
 class JobStartPayload(BaseModel):
@@ -41,10 +71,47 @@ class PublishPayload(BaseModel):
     platforms: list[str] = ["youtube", "tiktok"]
 
 
-def create_app(data_root: Path | str | None = None) -> FastAPI:
-    app = FastAPI(title="ClipForge Studio", version="2.0.0")
+class ScheduleCreatePayload(BaseModel):
+    media_path: str
+    caption: str = ""
+    platforms: list[str] = ["facebook", "tiktok", "instagram"]
+    schedule_mode: str = "daily_slot"
+    scheduled_at: str = ""
+
+
+def _sync_windows_startup(enabled: bool) -> bool:
+    """Register or remove ClipForge Studio from HKCU Windows Startup (minimized to tray)."""
+    if os.name != "nt":
+        return False
+    try:
+        import winreg  # type: ignore
+
+        run_key_path = r"Software\Microsoft\Windows\CurrentVersion\Run"
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, run_key_path, 0, winreg.KEY_SET_VALUE) as key:
+            if enabled:
+                if getattr(sys, "frozen", False):
+                    cmd = f'"{Path(sys.executable).resolve()}" --minimized'
+                else:
+                    cmd = f'"{sys.executable}" -m clipforge.desktop_entry --minimized'
+                winreg.SetValueEx(key, "ClipForgeStudio", 0, winreg.REG_SZ, cmd)
+            else:
+                try:
+                    winreg.DeleteValue(key, "ClipForgeStudio")
+                except FileNotFoundError:
+                    pass
+        return True
+    except Exception:
+        return False
+
+
+def create_app(data_root: Path | str | None = None, start_scheduler: bool = True) -> FastAPI:
+    app = FastAPI(title="ClipForge Studio", version="2.1.0")
     storage = StudioStorage(data_root=data_root)
     job_mgr = JobManager(storage=storage)
+    scheduler = SchedulerWorker(storage=storage)
+
+    if start_scheduler and os.environ.get("CLIPFORGE_DISABLE_SCHEDULER", "") != "1":
+        scheduler.start()
 
     base_dir = get_app_base_dir()
     previews_dir = base_dir / "assets" / "template_previews"
@@ -53,7 +120,6 @@ def create_app(data_root: Path | str | None = None) -> FastAPI:
         generate_all_previews(previews_dir)
 
     app.mount("/previews", StaticFiles(directory=str(previews_dir)), name="previews")
-
     ui_file = Path(__file__).resolve().parents[1] / "ui" / "index.html"
 
     @app.get("/", response_class=HTMLResponse)
@@ -64,16 +130,69 @@ def create_app(data_root: Path | str | None = None) -> FastAPI:
 
     @app.get("/api/health")
     def health():
-        return {"status": "ok", "version": "2.0.0"}
+        return {"status": "ok", "version": "2.1.0", "data_root": str(storage.data_root)}
 
+    # --- Commercial Licensing ---
+    @app.get("/api/license/status")
+    def api_license_status():
+        machine_id = get_machine_fingerprint()
+        saved = storage.load_license()
+        saved_key = str(saved.get("license_key", "")).strip()
+        if saved_key:
+            ok, info = verify_license_key(saved_key, machine_id=machine_id)
+            if ok:
+                return {
+                    "activated": True,
+                    "machine_id": machine_id,
+                    "tier": info["tier"],
+                    "customer": info["customer"],
+                    "license_key_masked": f"{saved_key[:14]}...{saved_key[-4:]}",
+                    "activated_at": saved.get("activated_at", ""),
+                }
+        return {
+            "activated": False,
+            "machine_id": machine_id,
+            "tier": "TRIAL",
+            "customer": "",
+            "license_key_masked": "",
+            "activated_at": "",
+        }
+
+    @app.post("/api/license/activate")
+    def api_license_activate(payload: LicenseActivatePayload):
+        machine_id = get_machine_fingerprint()
+        ok, info = verify_license_key(payload.license_key, machine_id=machine_id)
+        if not ok:
+            raise HTTPException(status_code=400, detail=info.get("reason", "Invalid license key"))
+        record = {
+            "license_key": info["license_key"],
+            "tier": info["tier"],
+            "customer": info["customer"],
+            "machine": info["machine"],
+            "activated_at": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
+        }
+        storage.save_license(record)
+        return {
+            "activated": True,
+            "machine_id": machine_id,
+            "tier": info["tier"],
+            "customer": info["customer"],
+            "message": info["reason"],
+        }
+
+    # --- Templates & Providers ---
     @app.get("/api/templates")
     def api_templates():
         items = []
         for t in list_templates():
             d = t.to_dict()
-            d["preview_url"] = f"/previews/{t.id}.png"
+            d["preview_url"] = f"/previews/{t.id}.png?v=21"
             items.append(d)
         return {"templates": items}
+
+    @app.get("/api/ai/providers")
+    def api_ai_providers():
+        return {"providers": PROVIDER_META}
 
     @app.get("/api/settings")
     def api_get_settings():
@@ -84,6 +203,8 @@ def create_app(data_root: Path | str | None = None) -> FastAPI:
         data = payload.model_dump()
         if not data["storage_dir"]:
             data.pop("storage_dir")
+        if data_root is None:
+            _sync_windows_startup(bool(data.get("launch_at_startup", False)))
         return storage.save_settings(data)
 
     @app.post("/api/settings/test-gemini")
@@ -91,6 +212,12 @@ def create_app(data_root: Path | str | None = None) -> FastAPI:
         ok, message = verify_gemini_api_key(payload.api_key)
         return {"ok": ok, "message": message}
 
+    @app.post("/api/settings/test-ai")
+    def api_test_ai(payload: AITestPayload):
+        ok, message = verify_ai_api_key(payload.provider, payload.api_key, model=payload.model)
+        return {"ok": ok, "message": message, "provider": payload.provider}
+
+    # --- Permanent Social Accounts (YouTube, TikTok, Instagram, Facebook) ---
     @app.get("/api/accounts")
     def api_accounts():
         settings = storage.load_settings()
@@ -102,9 +229,10 @@ def create_app(data_root: Path | str | None = None) -> FastAPI:
                     "id": key,
                     "name": meta["name"],
                     "connected": is_platform_connected(sess_root, key),
+                    "session_path": str(sess_root / key),
                 }
             )
-        return {"accounts": out}
+        return {"accounts": out, "sessions_dir": str(sess_root)}
 
     @app.post("/api/accounts/connect/{platform_key}")
     def api_connect_account(platform_key: str):
@@ -113,17 +241,30 @@ def create_app(data_root: Path | str | None = None) -> FastAPI:
         settings = storage.load_settings()
         threading.Thread(
             target=connect_account,
-            args=(settings["sessions_dir"], platform_key, settings.get("browser_channel", "auto"), 180),
+            args=(settings["sessions_dir"], platform_key, settings.get("browser_channel", "auto"), 240),
             daemon=True,
         ).start()
-        return {"started": True, "platform": platform_key, "message": "Browser launched for login. Close browser when finished."}
+        return {
+            "started": True,
+            "platform": platform_key,
+            "message": f"Browser opened for {PLATFORMS[platform_key]['name']}. Log in once, then close the browser window — your session stays permanently saved on this PC.",
+        }
 
+    @app.post("/api/accounts/disconnect/{platform_key}")
+    def api_disconnect_account(platform_key: str):
+        if platform_key not in PLATFORMS:
+            raise HTTPException(status_code=400, detail="Unsupported platform")
+        settings = storage.load_settings()
+        removed = disconnect_account(settings["sessions_dir"], platform_key)
+        return {"disconnected": True, "removed": removed, "platform": platform_key}
+
+    # --- AI Stream Clipping Pipeline ---
     @app.post("/api/jobs")
     def api_start_job(payload: JobStartPayload):
         job_id = job_mgr.start_pipeline_job(
             source_url=payload.source_url.strip(),
             template_id=payload.template_id,
-            clip_count=max(1, min(10, payload.clip_count)),
+            clip_count=max(1, min(6, payload.clip_count)),
             streamer=payload.streamer.strip() or "Creator",
             game=payload.game.strip() or "Highlights",
             preset_name=payload.preset_name.strip(),
@@ -172,5 +313,77 @@ def create_app(data_root: Path | str | None = None) -> FastAPI:
         res = publish_clip_to_platforms(storage, clip_id, payload.platforms)
         updated = storage.get_clip(clip_id)
         return {"results": res, "clip": updated}
+
+    # --- Basic Daily Post Queue & Auto-Scheduler (Facebook, TikTok, Instagram, YouTube) ---
+    @app.get("/api/schedule")
+    def api_list_schedule():
+        settings = storage.load_settings()
+        return {
+            "posts": storage.list_scheduled_posts(),
+            "daily_slots": settings.get("daily_slots", ["17:00", "19:00"]),
+        }
+
+    @app.post("/api/schedule/upload-media")
+    async def api_upload_schedule_media(file: UploadFile = File(...)):
+        ext = Path(file.filename or "post.mp4").suffix.lower() or ".mp4"
+        dest_name = f"post_{uuid.uuid4().hex[:10]}{ext}"
+        dest_path = storage.queue_media_dir / dest_name
+        with dest_path.open("wb") as out_f:
+            shutil.copyfileobj(file.file, out_f)
+        media_type = "image" if ext in (".jpg", ".jpeg", ".png", ".webp") else "video"
+        return {
+            "media_path": str(dest_path),
+            "filename": file.filename or dest_name,
+            "media_type": media_type,
+        }
+
+    @app.post("/api/schedule")
+    def api_create_scheduled_post(payload: ScheduleCreatePayload):
+        media = Path(payload.media_path.strip())
+        if not media.exists():
+            raise HTTPException(status_code=400, detail=f"Media file not found: {media}")
+        valid_plats = [p for p in payload.platforms if p in PLATFORMS]
+        if not valid_plats:
+            raise HTTPException(status_code=400, detail="Select at least one platform (Facebook, TikTok, Instagram, YouTube).")
+
+        settings = storage.load_settings()
+        existing = storage.list_scheduled_posts()
+        if payload.schedule_mode == "custom" and payload.scheduled_at.strip():
+            scheduled_at = payload.scheduled_at.strip()[:16]
+        else:
+            scheduled_at = assign_next_daily_slot(settings.get("daily_slots", ["17:00", "19:00"]), existing)
+
+        ext = media.suffix.lower()
+        media_type = "image" if ext in (".jpg", ".jpeg", ".png", ".webp") else "video"
+        record = {
+            "id": f"sched_{uuid.uuid4().hex[:8]}",
+            "media_path": str(media.resolve()),
+            "media_name": media.name,
+            "media_type": media_type,
+            "caption": payload.caption.strip(),
+            "platforms": valid_plats,
+            "schedule_mode": payload.schedule_mode,
+            "scheduled_at": scheduled_at,
+            "status": "pending",
+            "results": {},
+            "created_at": datetime.now().strftime("%Y-%m-%d %H:%M"),
+        }
+        saved = storage.upsert_scheduled_post(record)
+        return {"post": saved}
+
+    @app.post("/api/schedule/{post_id}/run-now")
+    def api_run_scheduled_post_now(post_id: str):
+        post = storage.get_scheduled_post(post_id)
+        if not post:
+            raise HTTPException(status_code=404, detail="Scheduled post not found")
+        threading.Thread(target=scheduler.publish_post_item, args=(post,), daemon=True).start()
+        return {"started": True, "post_id": post_id}
+
+    @app.delete("/api/schedule/{post_id}")
+    def api_delete_scheduled_post(post_id: str):
+        deleted = storage.delete_scheduled_post(post_id)
+        if not deleted:
+            raise HTTPException(status_code=404, detail="Scheduled post not found")
+        return {"deleted": True, "post_id": post_id}
 
     return app

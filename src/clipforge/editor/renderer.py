@@ -251,11 +251,11 @@ def render_vertical_clip(
         has_audio=has_audio,
     )
 
-    cmd = ["ffmpeg", "-y", "-i", str(in_path), "-filter_complex", fc, "-map", "[v]"]
+    cmd = ["ffmpeg", "-nostdin", "-y", "-i", str(in_path), "-filter_complex", fc, "-map", "[v]"]
     if has_audio:
         cmd.extend(["-map", "[a]", "-c:a", "aac", "-b:a", "192k"])
     cmd.extend(["-c:v", "libx264", "-preset", preset_speed, "-crf", str(crf), "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(out_path)])
-    subprocess.run(cmd, check=True)
+    subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, check=True)
     return out_path
 
 
@@ -264,7 +264,8 @@ def extract_thumbnail(video_path: Path | str, out_jpg: Path | str, at_sec: float
     dest = Path(out_jpg)
     dest.parent.mkdir(parents=True, exist_ok=True)
     subprocess.run(
-        ["ffmpeg", "-y", "-ss", str(at_sec), "-i", str(video_path), "-vframes", "1", "-q:v", "3", str(dest)],
+        ["ffmpeg", "-nostdin", "-y", "-ss", str(at_sec), "-i", str(video_path), "-vframes", "1", "-q:v", "3", str(dest)],
+        stdin=subprocess.DEVNULL,
         capture_output=True,
         check=True,
     )

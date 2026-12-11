@@ -1,8 +1,10 @@
-"""Persistent JSON storage for ClipForge Studio settings, accounts, and clip library."""
+"""Persistent storage for ClipForge Studio settings, license, sessions, clips, and daily queue."""
 
 from datetime import datetime, timezone
 import json
+import os
 from pathlib import Path
+import shutil
 import sys
 import threading
 
@@ -17,29 +19,79 @@ def get_app_base_dir() -> Path:
     return Path(__file__).resolve().parents[3]
 
 
+def resolve_default_data_root() -> Path:
+    """Resolve permanent user-writable AppData root so upgrades/Program Files never wipe sessions."""
+    env_override = os.environ.get("CLIPFORGE_DATA_DIR", "").strip()
+    if env_override:
+        return Path(env_override).resolve()
+
+    if os.name == "nt":
+        local_app = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+        return (Path(local_app) / "ClipForgeStudio").resolve()
+    return (Path.home() / ".clipforge_studio").resolve()
+
+
 class StudioStorage:
-    """Manages local ClipForgeData settings, sessions, and clips library."""
+    """Manages persistent ClipForgeData settings, license, sessions, clip library, and schedule queue."""
 
     def __init__(self, data_root: Path | str | None = None):
-        base = Path(data_root) if data_root else (get_app_base_dir() / "ClipForgeData")
+        explicit_root = data_root is not None or bool(os.environ.get("CLIPFORGE_DATA_DIR", "").strip())
+        base = Path(data_root) if data_root else resolve_default_data_root()
         self.data_root = base.resolve()
         self.data_root.mkdir(parents=True, exist_ok=True)
         self.settings_file = self.data_root / "settings.json"
         self.library_file = self.data_root / "library.json"
-        self.default_clips_dir = self.data_root / "clips"
+        self.license_file = self.data_root / "license.json"
+        self.schedule_file = self.data_root / "schedule_queue.json"
+        self.queue_media_dir = self.data_root / "scheduled_media"
+
+        if explicit_root:
+            self.default_clips_dir = self.data_root / "clips"
+        else:
+            docs_dir = Path.home() / "Documents"
+            self.default_clips_dir = (docs_dir / "ClipForge Clips") if docs_dir.exists() else (self.data_root / "clips")
+
         self.default_sessions_dir = self.data_root / "sessions"
         self.default_clips_dir.mkdir(parents=True, exist_ok=True)
         self.default_sessions_dir.mkdir(parents=True, exist_ok=True)
+        self.queue_media_dir.mkdir(parents=True, exist_ok=True)
+
+        if not explicit_root:
+            self._migrate_legacy_sessions()
+
+    def _migrate_legacy_sessions(self) -> None:
+        """Preserve any v2.0 portable ClipForgeData sessions when moving to persistent AppData."""
+        legacy_sessions = get_app_base_dir() / "ClipForgeData" / "sessions"
+        if not legacy_sessions.exists():
+            return
+        try:
+            for item in legacy_sessions.iterdir():
+                dest = self.default_sessions_dir / item.name
+                if not dest.exists():
+                    if item.is_dir():
+                        shutil.copytree(item, dest, dirs_exist_ok=True)
+                    else:
+                        shutil.copy2(item, dest)
+        except Exception:
+            pass
 
     def load_settings(self) -> dict:
         defaults = {
+            "ai_provider": "gemini",
+            "ai_model": "",
             "gemini_api_key": "",
+            "groq_api_key": "",
+            "openrouter_api_key": "",
             "storage_dir": str(self.default_clips_dir),
             "sessions_dir": str(self.default_sessions_dir),
             "auto_upload_first_clip": True,
-            "auto_upload_platforms": ["youtube", "tiktok", "instagram"],
+            "auto_upload_platforms": ["youtube", "tiktok"],
+            "daily_slots": ["17:00", "19:00"],
+            "launch_at_startup": False,
+            "remote_selectors_url": "",
             "browser_channel": "auto",
             "default_handle": "@thebestinuniverse",
+            "onboarding_completed": False,
         }
         if not self.settings_file.exists():
             self.save_settings(defaults)
@@ -68,6 +120,19 @@ class StudioStorage:
                 Path(updated["sessions_dir"]).mkdir(parents=True, exist_ok=True)
             self.settings_file.write_text(json.dumps(updated, indent=2), encoding="utf-8")
             return updated
+
+    def load_license(self) -> dict:
+        if not self.license_file.exists():
+            return {}
+        try:
+            return json.loads(self.license_file.read_text(encoding="utf-8"))
+        except Exception:
+            return {}
+
+    def save_license(self, payload: dict) -> dict:
+        with _LOCK:
+            self.license_file.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+            return payload
 
     def list_clips(self) -> list[dict]:
         if not self.library_file.exists():
@@ -117,3 +182,51 @@ class StudioStorage:
         clip["uploaded"] = any_uploaded
         clip["upload_banner"] = "This clip has been uploaded" if any_uploaded else "Not uploaded yet"
         return self.upsert_clip(clip)
+
+    def list_scheduled_posts(self) -> list[dict]:
+        if not self.schedule_file.exists():
+            return []
+        try:
+            items = json.loads(self.schedule_file.read_text(encoding="utf-8"))
+            return sorted(items, key=lambda p: p.get("scheduled_at", ""))
+        except Exception:
+            return []
+
+    def get_scheduled_post(self, post_id: str) -> dict | None:
+        for item in self.list_scheduled_posts():
+            if item.get("id") == post_id:
+                return item
+        return None
+
+    def upsert_scheduled_post(self, post_record: dict) -> dict:
+        with _LOCK:
+            items = []
+            if self.schedule_file.exists():
+                try:
+                    items = json.loads(self.schedule_file.read_text(encoding="utf-8"))
+                except Exception:
+                    items = []
+            replaced = False
+            for idx, existing in enumerate(items):
+                if existing.get("id") == post_record.get("id"):
+                    items[idx] = post_record
+                    replaced = True
+                    break
+            if not replaced:
+                items.append(post_record)
+            self.schedule_file.write_text(json.dumps(items, indent=2), encoding="utf-8")
+            return post_record
+
+    def delete_scheduled_post(self, post_id: str) -> bool:
+        with _LOCK:
+            if not self.schedule_file.exists():
+                return False
+            try:
+                items = json.loads(self.schedule_file.read_text(encoding="utf-8"))
+            except Exception:
+                return False
+            filtered = [p for p in items if p.get("id") != post_id]
+            if len(filtered) == len(items):
+                return False
+            self.schedule_file.write_text(json.dumps(filtered, indent=2), encoding="utf-8")
+            return True
