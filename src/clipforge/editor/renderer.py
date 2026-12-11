@@ -67,16 +67,31 @@ def _to_ffmpeg_color(color_str: str) -> str:
     return color_str
 
 
+def _resolve_caption_font_spec(text: str) -> str:
+    """Resolve an FFmpeg drawtext font or fontfile spec supporting Hindi/Urdu/Unicode on Windows."""
+    has_non_ascii = any(ord(ch) > 127 for ch in text)
+    if has_non_ascii:
+        for candidate in (
+            r"C:\Windows\Fonts\NirmalaB.ttf",
+            r"C:\Windows\Fonts\Nirmala.ttc",
+            r"C:\Windows\Fonts\Nirmala.ttf",
+            r"C:\Windows\Fonts\segoeui.ttf",
+        ):
+            if Path(candidate).exists():
+                escaped = candidate.replace("\\", "/").replace(":", "\\:")
+                return f"fontfile='{escaped}'"
+    return "font='Arial'"
+
+
 def _subtitle_drawtext_filters(subtitles: Iterable[SubtitleCue] | None, tmpl: ViralTemplate, y_pos: int = 1660) -> list[str]:
     sub_color = _to_ffmpeg_color(tmpl.subtitle_color)
     box_color = tmpl.subtitle_bg
     filters: list[str] = []
     for cue in subtitles or []:
         safe_txt = escape_drawtext(cue.text)
-        has_non_ascii = any(ord(ch) > 127 for ch in cue.text)
-        font_name = "Nirmala UI" if (has_non_ascii and Path(r"C:\Windows\Fonts\NirmalaB.ttf").exists()) else "Arial"
+        font_spec = _resolve_caption_font_spec(cue.text)
         filters.append(
-            f"drawtext=text='{safe_txt}':font='{font_name}':fontsize={cue.fontsize}:fontcolor={sub_color}:"
+            f"drawtext=text='{safe_txt}':{font_spec}:fontsize={cue.fontsize}:fontcolor={sub_color}:"
             f"borderw=4:bordercolor=black:box=1:boxcolor={box_color}:boxborderw=14:"
             f"x=(w-text_w)/2:y={y_pos}:enable='between(t,{cue.start},{cue.end})'"
         )
