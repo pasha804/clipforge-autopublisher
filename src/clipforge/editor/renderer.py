@@ -42,7 +42,15 @@ def probe_video_info(video_path: Path | str) -> dict:
         "json",
         str(video_path),
     ]
-    proc = subprocess.run(cmd, capture_output=True, text=True, check=True)
+    proc = subprocess.run(
+        cmd,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=True,
+    )
     data = json.loads(proc.stdout)
     stream = (data.get("streams") or [{}])[0]
     fmt = data.get("format") or {}
@@ -65,8 +73,10 @@ def _subtitle_drawtext_filters(subtitles: Iterable[SubtitleCue] | None, tmpl: Vi
     filters: list[str] = []
     for cue in subtitles or []:
         safe_txt = escape_drawtext(cue.text)
+        has_non_ascii = any(ord(ch) > 127 for ch in cue.text)
+        font_name = "Nirmala UI" if (has_non_ascii and Path(r"C:\Windows\Fonts\NirmalaB.ttf").exists()) else "Arial"
         filters.append(
-            f"drawtext=text='{safe_txt}':font='Arial':fontsize={cue.fontsize}:fontcolor={sub_color}:"
+            f"drawtext=text='{safe_txt}':font='{font_name}':fontsize={cue.fontsize}:fontcolor={sub_color}:"
             f"borderw=4:bordercolor=black:box=1:boxcolor={box_color}:boxborderw=14:"
             f"x=(w-text_w)/2:y={y_pos}:enable='between(t,{cue.start},{cue.end})'"
         )
@@ -235,8 +245,11 @@ def render_vertical_clip(
 
     probe = subprocess.run(
         ["ffprobe", "-v", "error", "-select_streams", "a", "-show_entries", "stream=index", "-of", "json", str(in_path)],
+        stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
     )
     has_audio = bool(json.loads(probe.stdout or "{}").get("streams"))
 
@@ -255,7 +268,16 @@ def render_vertical_clip(
     if has_audio:
         cmd.extend(["-map", "[a]", "-c:a", "aac", "-b:a", "192k"])
     cmd.extend(["-c:v", "libx264", "-preset", preset_speed, "-crf", str(crf), "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(out_path)])
-    subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, check=True)
+    res = subprocess.run(
+        cmd,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    if res.returncode != 0:
+        raise RuntimeError(f"FFmpeg render failed: {(res.stderr or '')[-350:]}")
     return out_path
 
 
