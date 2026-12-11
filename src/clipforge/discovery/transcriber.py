@@ -1,4 +1,4 @@
-"""Transcription & synchronized reel subtitle generator (VTT slicing + faster-whisper local)."""
+"""Transcription, YouTube rolling-VTT deduplication & synchronized reel subtitle generator."""
 
 from pathlib import Path
 import re
@@ -8,12 +8,12 @@ from clipforge.discovery.subtitle_peaks import timestamp_to_seconds
 from clipforge.editor.renderer import SubtitleCue
 
 
-def slice_cues_for_window(cues: list[dict], clip_start_sec: float, clip_end_sec: float) -> list[dict]:
-    """Extract & deduplicate subtitle cues falling inside [clip_start_sec, clip_end_sec]."""
-    sliced: list[dict] = []
-    duration = max(1.0, clip_end_sec - clip_start_sec)
+def deduplicate_vtt_cues(cues: list[dict]) -> list[dict]:
+    """Strip YouTube 10ms flash frames and rolling 2-line caption repetitions across a full VOD."""
+    cleaned: list[dict] = []
     prev_norm = ""
-    for cue in cues:
+
+    for cue in cues or []:
         s_sec = float(cue["start_sec"]) if "start_sec" in cue else timestamp_to_seconds(cue["start"])
         if "end_sec" in cue:
             e_sec = float(cue["end_sec"])
@@ -21,30 +21,24 @@ def slice_cues_for_window(cues: list[dict], clip_start_sec: float, clip_end_sec:
             e_sec = timestamp_to_seconds(cue["end"])
         else:
             e_sec = s_sec + 3.0
-        # Skip YouTube rolling-VTT 10ms transition flashes
+
         if (e_sec - s_sec) < 0.15:
             continue
-        if e_sec < clip_start_sec or s_sec > clip_end_sec:
-            continue
-        rel_start = max(0.0, s_sec - clip_start_sec)
-        rel_end = min(duration, max(rel_start + 0.8, e_sec - clip_start_sec))
+
         raw_text = re.sub(r"\s+", " ", str(cue.get("text", ""))).strip()
         if not raw_text:
             continue
 
-        # Strip repeated prefix from YouTube 2-line rolling captions
         norm = raw_text.lower()
         if prev_norm and norm == prev_norm:
             continue
         if prev_norm and norm.startswith(prev_norm):
             raw_text = raw_text[len(prev_norm) :].strip()
-        else:
-            # Check suffix/prefix word overlap
+        elif prev_norm:
             prev_words = prev_norm.split()
             cur_words = raw_text.split()
             overlap = 0
-            max_check = min(len(prev_words), len(cur_words))
-            for k in range(max_check, 1, -1):
+            for k in range(min(len(prev_words), len(cur_words)), 1, -1):
                 if [w.lower() for w in cur_words[:k]] == prev_words[-k:]:
                     overlap = k
                     break
@@ -54,18 +48,40 @@ def slice_cues_for_window(cues: list[dict], clip_start_sec: float, clip_end_sec:
         if not raw_text:
             continue
         prev_norm = norm
-        sliced.append({"rel_start": rel_start, "rel_end": rel_end, "text": raw_text})
+        cleaned.append(
+            {
+                "start_sec": round(s_sec, 2),
+                "end_sec": round(max(s_sec + 0.5, e_sec), 2),
+                "text": raw_text,
+            }
+        )
+    return cleaned
+
+
+def slice_cues_for_window(cues: list[dict], clip_start_sec: float, clip_end_sec: float) -> list[dict]:
+    """Extract deduplicated subtitle cues falling inside [clip_start_sec, clip_end_sec]."""
+    deduped = deduplicate_vtt_cues(cues)
+    sliced: list[dict] = []
+    duration = max(1.0, clip_end_sec - clip_start_sec)
+    for cue in deduped:
+        s_sec = cue["start_sec"]
+        e_sec = cue["end_sec"]
+        if e_sec <= clip_start_sec or s_sec >= clip_end_sec:
+            continue
+        rel_start = max(0.0, s_sec - clip_start_sec)
+        rel_end = min(duration, max(rel_start + 0.7, e_sec - clip_start_sec))
+        sliced.append({"rel_start": rel_start, "rel_end": rel_end, "text": cue["text"]})
     return sliced
 
 
 def chunk_cues_for_reels(
     sliced_cues: list[dict],
-    max_words: int = 4,
+    max_words: int = 3,
     color: str = "yellow",
-    fontsize: int = 50,
-    max_cues: int = 40,
+    fontsize: int = 54,
+    max_cues: int = 42,
 ) -> list[SubtitleCue]:
-    """Split longer sentences into punchy 3-4 word vertical reel captions with strict non-overlap."""
+    """Split sentences into crisp 3-word vertical reel captions that fit cleanly inside 1080px."""
     pop_cues: list[SubtitleCue] = []
     last_end = 0.0
 
@@ -77,16 +93,17 @@ def chunk_cues_for_reels(
             continue
         chunks = [" ".join(words[i : i + max_words]) for i in range(0, len(words), max_words)]
         start = max(last_end, float(item["rel_start"]))
-        end = max(start + 0.6 * len(chunks), float(item["rel_end"]))
+        end = max(start + 0.55 * len(chunks), float(item["rel_end"]))
         step = (end - start) / len(chunks)
         for idx, chunk in enumerate(chunks):
             if len(pop_cues) >= max_cues:
                 break
             c_start = round(start + idx * step, 2)
-            c_end = round(min(end, c_start + max(0.55, step)), 2)
+            c_end = round(min(end, c_start + max(0.5, step)), 2)
             if c_end <= c_start:
-                c_end = round(c_start + 0.6, 2)
-            pop_cues.append(SubtitleCue(start=c_start, end=c_end, text=chunk.upper(), color=color, fontsize=fontsize))
+                c_end = round(c_start + 0.55, 2)
+            display_txt = chunk.upper() if chunk.isascii() else chunk
+            pop_cues.append(SubtitleCue(start=c_start, end=c_end, text=display_txt, color=color, fontsize=fontsize))
             last_end = c_end
     return pop_cues
 
@@ -137,17 +154,17 @@ def transcribe_video_local(video_path: Path | str, model_size: str = "tiny", dow
 def _fmt_srt_ts(seconds: float) -> str:
     ms = int(round((seconds - int(seconds)) * 1000))
     total = int(seconds)
-    h = total // 3600
-    m = (total % 3600) // 60
-    s = total % 60
+    h, rem = divmod(total, 3600)
+    m, s = divmod(rem, 60)
     return f"{h:02d}:{m:02d}:{s:02d},{ms:03d}"
 
 
-def write_srt_file(cues: list[SubtitleCue], out_path: Path | str) -> Path:
-    dest = Path(out_path)
+def write_srt_file(cues: list[SubtitleCue], output_srt: Path | str) -> Path:
+    """Save synchronized captions as an .srt sidecar file alongside the rendered video."""
+    dest = Path(output_srt)
     dest.parent.mkdir(parents=True, exist_ok=True)
     lines = []
-    for idx, cue in enumerate(cues, start=1):
-        lines.append(f"{idx}\n{_fmt_srt_ts(cue.start)} --> {_fmt_srt_ts(cue.end)}\n{cue.text}\n")
+    for idx, c in enumerate(cues, start=1):
+        lines.append(f"{idx}\n{_fmt_srt_ts(c.start)} --> {_fmt_srt_ts(c.end)}\n{c.text}\n")
     dest.write_text("\n".join(lines), encoding="utf-8")
     return dest

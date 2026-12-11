@@ -83,16 +83,17 @@ def _resolve_caption_font_spec(text: str) -> str:
     return "font='Arial'"
 
 
-def _subtitle_drawtext_filters(subtitles: Iterable[SubtitleCue] | None, tmpl: ViralTemplate, y_pos: int = 1660) -> list[str]:
+def _subtitle_drawtext_filters(subtitles: Iterable[SubtitleCue] | None, tmpl: ViralTemplate, y_pos: int = 1380) -> list[str]:
     sub_color = _to_ffmpeg_color(tmpl.subtitle_color)
-    box_color = tmpl.subtitle_bg
     filters: list[str] = []
     for cue in subtitles or []:
         safe_txt = escape_drawtext(cue.text)
         font_spec = _resolve_caption_font_spec(cue.text)
+        fsize = max(50, int(cue.fontsize))
         filters.append(
-            f"drawtext=text='{safe_txt}':{font_spec}:fontsize={cue.fontsize}:fontcolor={sub_color}:"
-            f"borderw=4:bordercolor=black:box=1:boxcolor={box_color}:boxborderw=14:"
+            f"drawtext=text='{safe_txt}':{font_spec}:fontsize={fsize}:fontcolor={sub_color}:"
+            f"borderw=5:bordercolor=black:shadowcolor=black@0.85:shadowx=3:shadowy=4:"
+            f"box=1:boxcolor=black@0.52:boxborderw=18:"
             f"x=(w-text_w)/2:y={y_pos}:enable='between(t,{cue.start},{cue.end})'"
         )
     return filters
@@ -102,44 +103,44 @@ def build_template_filter_complex(
     template_id: str,
     header_top: str,
     header_main: str,
-    footer_text: str = "Follow For Daily Viral Clips",
+    footer_text: str = "",
     subtitles: Iterable[SubtitleCue] | None = None,
     preset: FacecamPreset | None = None,
     audio_lufs: int = -14,
     has_audio: bool = True,
 ) -> str:
-    """Build a 1080x1920 FFmpeg filter_complex graph for any of the 7 viral templates."""
+    """Build a clean, borderless 1080x1920 Shorts/Reels FFmpeg filter_complex for all 7 templates."""
     tmpl = get_template(template_id)
     accent = _to_ffmpeg_color(tmpl.accent_hex)
     secondary = _to_ffmpeg_color(tmpl.secondary_hex)
-    bg_color = _to_ffmpeg_color(tmpl.bg_hex)
-    top_esc = escape_drawtext(header_top[:46])
+    top_esc = escape_drawtext(header_top[:44])
     main_esc = escape_drawtext(header_main[:34])
-    foot_esc = escape_drawtext(footer_text[:54])
+    foot_esc = escape_drawtext((footer_text or "").strip()[:48])
 
     mode = tmpl.layout_mode
-    parts = [
-        "[0:v]scale=270:480:force_original_aspect_ratio=increase,crop=270:480,boxblur=7:2,scale=1080:1920,eq=brightness=-0.12[bg]"
-    ]
+    parts: list[str] = []
+    if mode != "bubble":
+        # Silky dark blurred ambient 9:16 backdrop (transparent feel, zero harsh rectangle borders)
+        parts.append(
+            "[0:v]scale=270:480:force_original_aspect_ratio=increase,crop=270:480,boxblur=10:2,scale=1080:1920,eq=brightness=-0.18:saturation=1.18[bg]"
+        )
 
     if mode in {"split", "cyber"}:
         if preset:
-            cam_filter = f"[0:v]{preset.facecam.to_ffmpeg_crop()},scale=720:720:force_original_aspect_ratio=increase,crop=720:720[cam]"
-            game_filter = f"[0:v]{preset.gameplay.to_ffmpeg_crop()},scale=1080:730:force_original_aspect_ratio=increase,crop=1080:730[game]"
+            cam_filter = f"[0:v]{preset.facecam.to_ffmpeg_crop()},scale=1080:740:force_original_aspect_ratio=increase,crop=1080:740[cam]"
+            game_filter = f"[0:v]{preset.gameplay.to_ffmpeg_crop()},scale=1080:740:force_original_aspect_ratio=increase,crop=1080:740[game]"
         else:
-            cam_filter = "[0:v]crop=iw*0.32:ih*0.48:iw*0.66:ih*0.05,scale=720:720:force_original_aspect_ratio=increase,crop=720:720[cam]"
-            game_filter = "[0:v]scale=1080:730:force_original_aspect_ratio=increase,crop=1080:730[game]"
+            cam_filter = "[0:v]crop=iw*0.38:ih*0.52:iw*0.60:ih*0.04,scale=1080:740:force_original_aspect_ratio=increase,crop=1080:740[cam]"
+            game_filter = "[0:v]scale=1080:740:force_original_aspect_ratio=increase,crop=1080:740[game]"
         parts.extend(
             [
                 cam_filter,
                 game_filter,
-                "[bg][cam]overlay=(W-w)/2:220[bg_cam]",
-                f"[bg_cam]drawbox=x=(1080-728)/2:y=216:w=728:h=728:color={accent}@0.95:t=4[bg_cam_b]",
-                "[bg_cam_b][game]overlay=0:965[composed]",
-                f"[composed]drawbox=x=0:y=961:w=1080:h=5:color={secondary if mode == 'cyber' else accent}@0.95:t=fill[base]",
+                "[bg][cam]overlay=0:220[bg_cam]",
+                "[bg_cam][game]overlay=0:960[base]",
             ]
         )
-        sub_y = 1715
+        sub_y = 910
     elif mode == "bubble":
         if preset:
             cam_filter = f"[0:v]{preset.facecam.to_ffmpeg_crop()},scale=300:300:force_original_aspect_ratio=increase,crop=300:300[cam]"
@@ -147,72 +148,53 @@ def build_template_filter_complex(
             cam_filter = "[0:v]crop=iw*0.28:ih*0.42:iw*0.70:ih*0.05,scale=300:300:force_original_aspect_ratio=increase,crop=300:300[cam]"
         parts.extend(
             [
-                "[0:v]scale=1080:1150:force_original_aspect_ratio=increase,crop=1080:1150[game]",
+                "[0:v]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920[fullv]",
                 cam_filter,
-                "[bg][game]overlay=0:310[bg_game]",
-                "[bg_game][cam]overlay=740:1120[composed]",
-                f"[composed]drawbox=x=737:y=1117:w=306:h=306:color={accent}@0.95:t=4[base]",
-            ]
-        )
-        sub_y = 1520
-    elif mode == "news":
-        parts.extend(
-            [
-                "[0:v]scale=1080:940:force_original_aspect_ratio=increase,crop=1080:940[mainv]",
-                "[bg][mainv]overlay=0:380[bg_main]",
-                f"[bg_main]drawbox=x=0:y=375:w=1080:h=6:color={accent}:t=fill,"
-                f"drawbox=x=0:y=1320:w=1080:h=72:color={accent}@0.95:t=fill,"
-                "drawtext=text='LIVE UPDATE  •  VIRAL STREAM HIGHLIGHT  •  WATCH TILL END':font='Arial':fontsize=30:fontcolor=white:x=(w-text_w)/2:y=1342[base]",
-            ]
-        )
-        sub_y = 1480
-    elif mode == "cinematic":
-        parts.extend(
-            [
-                "[0:v]scale=1080:780:force_original_aspect_ratio=increase,crop=1080:780[mainv]",
-                "[bg][mainv]overlay=0:540[bg_main]",
-                f"[bg_main]drawbox=x=0:y=536:w=1080:h=4:color={accent}@0.85:t=fill,"
-                f"drawbox=x=0:y=1320:w=1080:h=4:color={accent}@0.85:t=fill[base]",
+                "[fullv][cam]overlay=745:1090[base]",
             ]
         )
         sub_y = 1460
-    elif mode == "podcast":
+    elif mode == "news":
+        # Full-width uncropped 16:9 clip centered cleanly + sleek crimson news ticker strip (no video box border)
         parts.extend(
             [
-                "[0:v]scale=1020:1020:force_original_aspect_ratio=increase,crop=1020:1020[speaker]",
-                "[bg][speaker]overlay=30:320[bg_sp]",
-                f"[bg_sp]drawbox=x=26:y=316:w=1028:h=1028:color={accent}@0.92:t=5[base]",
+                "[0:v]scale=1080:-2:flags=lanczos[mainv]",
+                "[bg][mainv]overlay=0:(H-h)/2[bg_main]",
+                f"[bg_main]drawbox=x=0:y=1285:w=1080:h=68:color={accent}@0.92:t=fill,"
+                "drawtext=text='BREAKING  •  HIGHLIGHT CLIP  •  WATCH TILL END':font='Arial':fontsize=28:fontcolor=white:x=(w-text_w)/2:y=1306[base]",
             ]
         )
-        sub_y = 1440
+        sub_y = 1435
     else:
+        # podcast / card / cinematic: Edge-to-edge full 16:9 width (ZERO left/right crop, ZERO ugly border!)
+        # Video sits cleanly centered over transparent-feel blurred 9:16 ambient backdrop
         parts.extend(
             [
-                "[0:v]scale=1080:1040:force_original_aspect_ratio=increase,crop=1080:1040[mainv]",
-                "[bg][mainv]overlay=0:360[bg_main]",
-                f"[bg_main]drawbox=x=0:y=356:w=1080:h=4:color={accent}@0.9:t=fill[base]",
+                "[0:v]scale=1080:-2:flags=lanczos[mainv]",
+                "[bg][mainv]overlay=0:(H-h)/2[base]",
             ]
         )
-        sub_y = 1485
+        sub_y = 1385
 
+    # Clean borderless floating top header (soft translucent dark scrim, zero boxy outline)
     header_chain = (
-        f"[base]drawbox=x=40:y=35:w=1000:h=155:color={bg_color}@0.90:t=fill,"
-        f"drawbox=x=40:y=35:w=1000:h=155:color={accent}@0.90:t=3,"
-        f"drawtext=text='{top_esc}':font='Arial':fontsize=34:fontcolor={secondary}:x=(w-text_w)/2:y=62,"
-        f"drawtext=text='{main_esc}':font='Arial':fontsize=46:fontcolor={accent}:x=(w-text_w)/2:y=114"
+        f"[base]drawbox=x=0:y=0:w=1080:h=260:color=black@0.38:t=fill,"
+        f"drawtext=text='{top_esc}':font='Arial':fontsize=30:fontcolor={secondary}@0.92:borderw=3:bordercolor=black@0.85:x=(w-text_w)/2:y=92,"
+        f"drawtext=text='{main_esc}':font='Arial':fontsize=48:fontcolor={accent}:borderw=4:bordercolor=black:shadowcolor=black@0.85:shadowx=2:shadowy=3:x=(w-text_w)/2:y=148"
     )
 
     sub_filters = _subtitle_drawtext_filters(subtitles, tmpl, y_pos=sub_y)
-    footer_chain = (
-        f"drawbox=x=90:y=1795:w=900:h=68:color={bg_color}@0.88:t=fill,"
-        f"drawbox=x=90:y=1795:w=900:h=68:color={accent}@0.55:t=2,"
-        f"drawtext=text='{foot_esc}':font='Arial':fontsize=27:fontcolor=white:x=(w-text_w)/2:y=1815[v]"
-    )
-
     video_chain = ";".join(parts) + ";" + header_chain
     if sub_filters:
         video_chain += "," + ",".join(sub_filters)
-    video_chain += "," + footer_chain
+
+    if foot_esc:
+        video_chain += (
+            f",drawtext=text='{foot_esc}':font='Arial':fontsize=24:fontcolor=white@0.55:"
+            f"borderw=2:bordercolor=black@0.65:x=(w-text_w)/2:y=1825[v]"
+        )
+    else:
+        video_chain += ",null[v]"
 
     if has_audio:
         return f"{video_chain};[0:a]loudnorm=I={audio_lufs}:LRA=11:TP=-1.5[a]"
@@ -247,7 +229,7 @@ def render_vertical_clip(
     header_main: str,
     template_id: str = "split_stack",
     preset: FacecamPreset | None = None,
-    footer_text: str = "Follow For Daily Viral Clips",
+    footer_text: str = "",
     subtitles: Iterable[SubtitleCue] | None = None,
     crf: int = 20,
     preset_speed: str = "superfast",

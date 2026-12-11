@@ -58,13 +58,14 @@ def _draw_rounded_glow_border(
     width: int = 4,
     blur: int = 12,
 ) -> None:
+    """Apply a subtle translucent edge glow instead of harsh boxy borders."""
     layer = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
     ld = ImageDraw.Draw(layer)
-    ld.rounded_rectangle(bbox, radius=radius, outline=(*color, 210), width=width + 3)
-    layer = layer.filter(ImageFilter.GaussianBlur(blur))
+    ld.rounded_rectangle(bbox, radius=radius, outline=(*color, 75), width=max(1, width // 2))
+    layer = layer.filter(ImageFilter.GaussianBlur(max(6, blur)))
     canvas.alpha_composite(layer)
-    d = ImageDraw.Draw(canvas)
-    d.rounded_rectangle(bbox, radius=radius, outline=(*color, 255), width=width)
+    d = ImageDraw.Draw(canvas, "RGBA")
+    d.rounded_rectangle(bbox, radius=radius, outline=(255, 255, 255, 38), width=1)
 
 
 def _draw_person_silhouette(

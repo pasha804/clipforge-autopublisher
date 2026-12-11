@@ -189,6 +189,8 @@ class JobManager:
             self._log(job_id, f"Inspecting source: {source_url}")
 
             cues: list[dict] = []
+            chapters: list[dict] = []
+            heatmap: list[dict] = []
             video_title = Path(source_url).stem if is_local else "Livestream Highlight"
             duration = 120.0
 
@@ -203,13 +205,15 @@ class JobManager:
                 meta = fetch_stream_metadata(source_url, max_comments=60)
                 video_title = meta.get("title") or video_title
                 duration = float(meta.get("duration") or 600.0)
+                chapters = meta.get("chapters") or []
+                heatmap = meta.get("heatmap") or []
                 if streamer == "Creator" and meta.get("channel"):
                     streamer = str(meta["channel"])
                 self._log(job_id, f"VOD loaded: {video_title} ({duration/60:.1f} mins). Fetching subtitles...")
                 vtts = download_subtitles(source_url, raw_dir)
                 if vtts:
                     cues = parse_vtt_file(vtts[0])
-                    self._log(job_id, f"Parsed {len(cues)} transcript cues from {vtts[0].name}.")
+                    self._log(job_id, f"Parsed {len(cues)} raw transcript cues from {vtts[0].name}.")
                 else:
                     self._log(job_id, "No VTT captions found on VOD; will transcribe downloaded clips offline.")
 
@@ -231,6 +235,8 @@ class JobManager:
                 api_key=active_key,
                 provider=ai_provider,
                 model=settings.get("ai_model", ""),
+                chapters=chapters,
+                heatmap=heatmap,
             )
             self._log(job_id, f"Clip selection complete via [{analysis['engine']}]: {len(analysis['clips'])} clips planned.")
 
@@ -263,7 +269,7 @@ class JobManager:
                     self._log(job_id, f"Clip #{idx}: Running offline Whisper transcription for synchronized captions...")
                     seg_cues = transcribe_video_local(raw_seg, model_size="tiny", download_root=self.storage.data_root / "models")
 
-                pop_subtitles = chunk_cues_for_reels(seg_cues, max_words=4, color=tmpl.subtitle_color)
+                pop_subtitles = chunk_cues_for_reels(seg_cues, max_words=3, color=tmpl.subtitle_color)
                 write_srt_file(pop_subtitles, out_srt)
 
                 render_vertical_clip(

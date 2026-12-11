@@ -5,6 +5,7 @@ import re
 import httpx
 
 from clipforge.discovery.subtitle_peaks import find_peak_moments
+from clipforge.discovery.transcriber import deduplicate_vtt_cues
 from clipforge.publisher.seo_pack import generate_seo_pack
 
 
@@ -228,26 +229,85 @@ def verify_ai_api_key(provider: str, api_key: str, model: str = "") -> tuple[boo
     return False, f"Unsupported AI provider '{provider}'."
 
 
-def compress_transcript_for_llm(cues: list[dict], max_chars: int = 18000) -> str:
-    """Format timestamped transcript compactly so an entire stream fits in 1 request."""
-    if not cues:
+def compress_transcript_for_llm(cues: list[dict], max_chars: int = 28000) -> str:
+    """Deduplicate rolling VTT cues and cover the ENTIRE video timeline cleanly inside 1 LLM call."""
+    clean_cues = deduplicate_vtt_cues(cues)
+    if not clean_cues:
         return ""
-    lines = []
-    step = 1
-    if len(cues) > 600:
-        step = max(1, len(cues) // 450)
-    total_len = 0
-    for idx in range(0, len(cues), step):
-        c = cues[idx]
+
+    # Group consecutive cues into ~6-second sentence blocks so the whole 45-60 min video fits clearly
+    blocks: list[tuple[int, str]] = []
+    buf_start: int | None = None
+    buf_parts: list[str] = []
+    for c in clean_cues:
         sec = int(float(c.get("start_sec", 0)))
+        if buf_start is None:
+            buf_start = sec
+        if sec - buf_start >= 6 and buf_parts:
+            blocks.append((buf_start, " ".join(buf_parts)))
+            buf_start = sec
+            buf_parts = [c["text"]]
+        else:
+            buf_parts.append(c["text"])
+    if buf_start is not None and buf_parts:
+        blocks.append((buf_start, " ".join(buf_parts)))
+
+    # Format every block; if still over budget, sample evenly across the ENTIRE video (never truncate at minute 10!)
+    lines = []
+    for sec, txt in blocks:
         h, rem = divmod(sec, 3600)
         m, s = divmod(rem, 60)
-        line = f"[{h:02d}:{m:02d}:{s:02d}] {c.get('text', '').strip()}"
+        lines.append(f"[{h:02d}:{m:02d}:{s:02d}] {txt}")
+
+    joined = "\n".join(lines)
+    if len(joined) <= max_chars:
+        return joined
+
+    ratio = len(joined) / max_chars
+    step = max(2, int(ratio) + 1)
+    sampled = [lines[i] for i in range(0, len(lines), step)]
+    out_lines = []
+    total_len = 0
+    for line in sampled:
         if total_len + len(line) + 1 > max_chars:
             break
-        lines.append(line)
+        out_lines.append(line)
         total_len += len(line) + 1
-    return "\n".join(lines)
+    return "\n".join(out_lines)
+
+
+def _snap_to_sentence_boundaries(
+    start_sec: float,
+    end_sec: float,
+    dedup_cues: list[dict],
+    total_duration: float,
+) -> tuple[float, float]:
+    """Snap AI-chosen timestamps to exact utterance start/end boundaries so speakers aren't cut mid-word."""
+    if not dedup_cues:
+        return round(start_sec, 1), round(end_sec, 1)
+
+    best_start = start_sec
+    min_s_diff = 5.0
+    for c in dedup_cues:
+        diff = abs(c["start_sec"] - start_sec)
+        if diff < min_s_diff:
+            min_s_diff = diff
+            best_start = c["start_sec"]
+
+    best_end = end_sec
+    min_e_diff = 6.0
+    for c in dedup_cues:
+        if c["end_sec"] <= best_start + 18.0:
+            continue
+        diff = abs(c["end_sec"] - end_sec)
+        if diff < min_e_diff:
+            min_e_diff = diff
+            best_end = c["end_sec"]
+
+    best_end = min(total_duration, max(best_start + 20.0, best_end))
+    if best_end - best_start > 58.0:
+        best_end = min(total_duration, best_start + 55.0)
+    return round(best_start, 1), round(best_end, 1)
 
 
 def _extract_json_payload(raw_text: str) -> dict | list:
@@ -266,6 +326,7 @@ def _format_clips_list(
     streamer: str,
     game: str,
     total_duration: float,
+    dedup_cues: list[dict] | None = None,
 ) -> list[dict]:
     dur = max(10.0, float(total_duration or 120.0))
     formatted = []
@@ -275,6 +336,8 @@ def _format_clips_list(
         e = min(dur, max(s + min(15.0, dur - s), raw_end))
         if e - s > 58.0:
             e = min(dur, s + 55.0)
+        if dedup_cues:
+            s, e = _snap_to_sentence_boundaries(s, e, dedup_cues, dur)
         hook = str(item.get("hook", "Wait for the ending!")).strip()
         fallback_pack = generate_seo_pack(streamer=streamer, game=game, hook=hook)
         formatted.append(
@@ -354,6 +417,8 @@ def analyze_transcript_for_clips(
     api_key: str = "",
     provider: str = "gemini",
     model: str = "",
+    chapters: list[dict] | None = None,
+    heatmap: list[dict] | None = None,
 ) -> dict:
     """Select top N viral clips + SEO metadata via Gemini, Groq, OpenRouter (auto-free), or local fallback."""
     key = (api_key or "").strip()
@@ -361,11 +426,28 @@ def analyze_transcript_for_clips(
     if not key or not cues:
         return _local_fallback_clips(cues, video_title, streamer, game, clip_count, total_duration)
 
-    transcript_text = compress_transcript_for_llm(cues)
-    prompt = f"""You are an elite viral short-form editor for YouTube Shorts, TikTok, and Instagram Reels.
-Analyze the following timestamped transcript from "{video_title}" (Streamer/Creator: {streamer}, Topic/Game: {game}, Total Duration: {int(total_duration)}s).
+    dedup_cues = deduplicate_vtt_cues(cues)
+    transcript_text = compress_transcript_for_llm(dedup_cues)
 
-Pick the EXACT TOP {clip_count} non-overlapping, funniest, most shocking, or highest-retention moments (each 35 to 55 seconds long, or fitted inside Total Duration if shorter).
+    extra_signals = []
+    if chapters:
+        ch_lines = [f"- [{int(ch.get('start_time', 0))}s] {ch.get('title', '')}" for ch in chapters[:15]]
+        extra_signals.append("Video Chapters:\n" + "\n".join(ch_lines))
+    if heatmap:
+        top_heat = sorted(heatmap, key=lambda h: float(h.get("value", 0)), reverse=True)[:8]
+        hm_lines = [f"- {int(h.get('start_time', 0))}s (viewer replay peak {float(h.get('value', 0)):.2f})" for h in top_heat]
+        extra_signals.append("YouTube Most-Replayed Viewer Peaks:\n" + "\n".join(hm_lines))
+    signals_block = ("\n\n" + "\n\n".join(extra_signals)) if extra_signals else ""
+
+    prompt = f"""You are a top 1% viral YouTube Shorts & TikTok retention editor.
+Analyze the FULL timestamped transcript from "{video_title}" (Creator: {streamer}, Topic: {game}, Total Duration: {int(total_duration)}s).{signals_block}
+
+STRICT CLIPPING RULES:
+1. Pick the EXACT TOP {clip_count} highest-retention, most engaging, self-contained moments across the ENTIRE video (each 35 to 55 seconds long).
+2. NEVER start or end in the middle of a sentence or half-explained point! Always start right where a compelling hook, question, bold claim, or key explanation BEGINS, and end right after the payoff/answer/punchline COMPLETES.
+3. Skip boring greetings, intros, pauses, or filler ("hello guys", "welcome back") — jump straight into high-value or high-emotion moments.
+4. Keep "header_main" punchy (3–5 words MAX in English/Roman Urdu).
+
 Return STRICT JSON ONLY with this structure:
 {{
   "clips": [
@@ -374,7 +456,7 @@ Return STRICT JSON ONLY with this structure:
       "end_sec": 532,
       "hook": "Short punchy viral hook sentence (max 8 words)",
       "header_main": "3-5 WORD SHORT BANNER",
-      "reason": "Why this moment goes viral",
+      "reason": "Why viewers watch this full clip till the end",
       "youtube_title": "Catchy SEO title under 95 chars #Shorts",
       "youtube_description": "2-line engaging description + 8 hashtags",
       "tiktok_caption": "Engaging TikTok caption + #fyp #viral + niche hashtags",
@@ -393,7 +475,7 @@ Transcript:
             url = f"https://generativelanguage.googleapis.com/v1beta/models/{m}:generateContent?key={key}"
             payload = {
                 "contents": [{"parts": [{"text": prompt}]}],
-                "generationConfig": {"temperature": 0.4, "responseMimeType": "application/json"},
+                "generationConfig": {"temperature": 0.3, "responseMimeType": "application/json"},
             }
             try:
                 resp = httpx.post(url, json=payload, timeout=45.0)
@@ -404,7 +486,7 @@ Transcript:
                 parsed = _extract_json_payload(text_out)
                 raw_clips = parsed.get("clips", []) if isinstance(parsed, dict) else parsed
                 if raw_clips:
-                    formatted = _format_clips_list(raw_clips, clip_count, streamer, game, total_duration)
+                    formatted = _format_clips_list(raw_clips, clip_count, streamer, game, total_duration, dedup_cues=dedup_cues)
                     if formatted:
                         return {"engine": f"gemini:{m}", "clips": formatted}
             except Exception:
@@ -434,7 +516,7 @@ Transcript:
             payload = {
                 "model": m,
                 "messages": [{"role": "user", "content": prompt}],
-                "temperature": 0.4,
+                "temperature": 0.3,
             }
             if prov == "groq":
                 payload["response_format"] = {"type": "json_object"}
@@ -446,7 +528,7 @@ Transcript:
                 parsed = _extract_json_payload(text_out)
                 raw_clips = parsed.get("clips", []) if isinstance(parsed, dict) else parsed
                 if raw_clips:
-                    formatted = _format_clips_list(raw_clips, clip_count, streamer, game, total_duration)
+                    formatted = _format_clips_list(raw_clips, clip_count, streamer, game, total_duration, dedup_cues=dedup_cues)
                     if formatted:
                         return {"engine": f"{prov}:{m}", "clips": formatted}
             except Exception:
