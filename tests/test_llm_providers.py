@@ -4,6 +4,8 @@ from unittest.mock import patch
 
 from clipforge.ai.gemini_analyzer import (
     analyze_transcript_for_clips,
+    discover_gemini_models,
+    discover_openrouter_free_models,
     verify_ai_api_key,
 )
 
@@ -20,7 +22,8 @@ class _FakeResp:
 
 class TestMultiProviderAI(unittest.TestCase):
     def test_verify_groq_and_openrouter_and_gemini(self):
-        with patch("clipforge.ai.gemini_analyzer.httpx.post") as mock_post:
+        with patch("clipforge.ai.gemini_analyzer.httpx.get", return_value=_FakeResp(500, {})), \
+             patch("clipforge.ai.gemini_analyzer.httpx.post") as mock_post:
             mock_post.return_value = _FakeResp(
                 200,
                 {"choices": [{"message": {"content": "OK"}}]},
@@ -55,7 +58,8 @@ class TestMultiProviderAI(unittest.TestCase):
                 ]
             }
         )
-        with patch("clipforge.ai.gemini_analyzer.httpx.post") as mock_post:
+        with patch("clipforge.ai.gemini_analyzer.httpx.get", return_value=_FakeResp(500, {})), \
+             patch("clipforge.ai.gemini_analyzer.httpx.post") as mock_post:
             mock_post.return_value = _FakeResp(
                 200,
                 {"choices": [{"message": {"content": ai_json}}]},
@@ -73,6 +77,39 @@ class TestMultiProviderAI(unittest.TestCase):
             self.assertTrue(res["engine"].startswith("groq:"))
             self.assertEqual(len(res["clips"]), 1)
             self.assertEqual(res["clips"][0]["hook"], "Insane clutch moment!")
+
+    def test_discover_openrouter_free_models_filters_and_ranks_free(self):
+        with patch("clipforge.ai.gemini_analyzer.httpx.get") as mock_get:
+            mock_get.return_value = _FakeResp(
+                200,
+                {
+                    "data": [
+                        {"id": "openai/gpt-4o", "pricing": {"prompt": "0.005", "completion": "0.015"}},
+                        {"id": "meta-llama/llama-3.3-70b-instruct:free", "pricing": {"prompt": "0", "completion": "0"}},
+                        {"id": "qwen/qwen-2.5-72b-instruct:free", "pricing": {"prompt": "0", "completion": "0"}},
+                    ]
+                },
+            )
+            models = discover_openrouter_free_models()
+            self.assertIn("openrouter/free", models)
+            self.assertIn("meta-llama/llama-3.3-70b-instruct:free", models)
+            self.assertNotIn("openai/gpt-4o", models)
+
+    def test_discover_gemini_models_prefers_newest_flash_lite(self):
+        with patch("clipforge.ai.gemini_analyzer.httpx.get") as mock_get:
+            mock_get.return_value = _FakeResp(
+                200,
+                {
+                    "models": [
+                        {"name": "models/gemini-2.5-flash-preview-tts", "supportedGenerationMethods": ["generateContent"]},
+                        {"name": "models/gemini-3.5-flash-lite", "supportedGenerationMethods": ["generateContent"]},
+                        {"name": "models/gemini-flash-latest", "supportedGenerationMethods": ["generateContent"]},
+                    ]
+                },
+            )
+            models = discover_gemini_models("AQ.fakekey")
+            self.assertEqual(models[0], "gemini-3.5-flash-lite")
+            self.assertNotIn("gemini-2.5-flash-preview-tts", models)
 
     def test_short_video_local_fallback_respects_actual_duration(self):
         # A 32s source video must never produce clip end_sec > 32.0

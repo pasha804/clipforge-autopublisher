@@ -12,7 +12,12 @@ from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from clipforge.ai.gemini_analyzer import PROVIDER_META, verify_ai_api_key, verify_gemini_api_key
+from clipforge.ai.gemini_analyzer import (
+    PROVIDER_META,
+    discover_provider_models,
+    verify_ai_api_key,
+    verify_gemini_api_key,
+)
 from clipforge.editor.preview_gen import generate_all_previews
 from clipforge.editor.templates import list_templates
 from clipforge.publisher.session_manager import (
@@ -193,6 +198,11 @@ def create_app(data_root: Path | str | None = None, start_scheduler: bool = True
     @app.get("/api/ai/providers")
     def api_ai_providers():
         return {"providers": PROVIDER_META}
+
+    @app.post("/api/ai/discover-models")
+    def api_discover_models(payload: AITestPayload):
+        models = discover_provider_models(payload.provider, payload.api_key)
+        return {"provider": payload.provider, "models": models}
 
     @app.get("/api/settings")
     def api_get_settings():

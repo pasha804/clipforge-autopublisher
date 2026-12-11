@@ -690,10 +690,12 @@
           <input type="password" id="set-openrouter-key" placeholder="sk-or-v1-...">
         </div>
       </div>
-      <div style="margin-top:12px; display:flex; align-items:center; gap:12px;">
+      <div style="margin-top:12px; display:flex; align-items:center; flex-wrap:wrap; gap:10px;">
         <button class="btn btn-secondary" onclick="testActiveAIKey()">Test Active AI Key</button>
+        <button class="btn btn-secondary" onclick="discoverFreeModels()">Auto-Detect Live Free Models</button>
         <span id="ai-test-msg" style="font-size:13px;"></span>
       </div>
+      <div id="ai-models-chips" style="margin-top:10px; display:flex; flex-wrap:wrap; gap:6px;"></div>
     </div>
 
     <div class="panel">
@@ -909,6 +911,36 @@ async function testActiveAIKey() {
   const data = await res.json();
   msg.style.color = data.ok ? '#34D399' : '#F87171';
   msg.textContent = (data.ok ? '✓ ' : '✗ ') + data.message;
+}
+
+async function discoverFreeModels() {
+  const provider = document.getElementById('set-ai-provider').value;
+  const keyMap = {
+    gemini: document.getElementById('set-gemini-key').value.trim(),
+    groq: document.getElementById('set-groq-key').value.trim(),
+    openrouter: document.getElementById('set-openrouter-key').value.trim(),
+  };
+  const msg = document.getElementById('ai-test-msg');
+  const box = document.getElementById('ai-models-chips');
+  msg.style.color = 'var(--muted)';
+  msg.textContent = `Scanning live models for ${provider.toUpperCase()}...`;
+  const res = await fetch('/api/ai/discover-models', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ provider, api_key: keyMap[provider] || '', model: '' })
+  });
+  const data = await res.json();
+  const models = data.models || [];
+  msg.style.color = '#34D399';
+  msg.textContent = `✓ Found ${models.length} active models (click any chip to pin, or leave blank for auto-pick)`;
+  box.innerHTML = '';
+  models.forEach(m => {
+    const chip = document.createElement('button');
+    chip.className = 'btn btn-secondary btn-sm';
+    chip.textContent = m;
+    chip.onclick = () => { document.getElementById('set-ai-model').value = m; };
+    box.appendChild(chip);
+  });
 }
 
 async function loadAccounts() {
