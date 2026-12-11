@@ -104,7 +104,7 @@ def build_template_filter_complex(
 
     mode = tmpl.layout_mode
     parts = [
-        "[0:v]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,boxblur=30:5,eq=brightness=-0.12[bg]"
+        "[0:v]scale=270:480:force_original_aspect_ratio=increase,crop=270:480,boxblur=7:2,scale=1080:1920,eq=brightness=-0.12[bg]"
     ]
 
     if mode in {"split", "cyber"}:
@@ -235,7 +235,7 @@ def render_vertical_clip(
     footer_text: str = "Follow For Daily Viral Clips",
     subtitles: Iterable[SubtitleCue] | None = None,
     crf: int = 20,
-    preset_speed: str = "veryfast",
+    preset_speed: str = "superfast",
     audio_lufs: int = -14,
 ) -> Path:
     """Render a 1080x1920 MP4 with burned-in synchronized captions and faststart atom."""

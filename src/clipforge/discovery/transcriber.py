@@ -9,9 +9,10 @@ from clipforge.editor.renderer import SubtitleCue
 
 
 def slice_cues_for_window(cues: list[dict], clip_start_sec: float, clip_end_sec: float) -> list[dict]:
-    """Extract subtitle cues falling inside [clip_start_sec, clip_end_sec] shifted relative to clip start."""
+    """Extract & deduplicate subtitle cues falling inside [clip_start_sec, clip_end_sec]."""
     sliced: list[dict] = []
     duration = max(1.0, clip_end_sec - clip_start_sec)
+    prev_norm = ""
     for cue in cues:
         s_sec = float(cue["start_sec"]) if "start_sec" in cue else timestamp_to_seconds(cue["start"])
         if "end_sec" in cue:
@@ -20,13 +21,40 @@ def slice_cues_for_window(cues: list[dict], clip_start_sec: float, clip_end_sec:
             e_sec = timestamp_to_seconds(cue["end"])
         else:
             e_sec = s_sec + 3.0
+        # Skip YouTube rolling-VTT 10ms transition flashes
+        if (e_sec - s_sec) < 0.15:
+            continue
         if e_sec < clip_start_sec or s_sec > clip_end_sec:
             continue
         rel_start = max(0.0, s_sec - clip_start_sec)
         rel_end = min(duration, max(rel_start + 0.8, e_sec - clip_start_sec))
-        text = str(cue.get("text", "")).strip()
-        if text:
-            sliced.append({"rel_start": rel_start, "rel_end": rel_end, "text": text})
+        raw_text = re.sub(r"\s+", " ", str(cue.get("text", ""))).strip()
+        if not raw_text:
+            continue
+
+        # Strip repeated prefix from YouTube 2-line rolling captions
+        norm = raw_text.lower()
+        if prev_norm and norm == prev_norm:
+            continue
+        if prev_norm and norm.startswith(prev_norm):
+            raw_text = raw_text[len(prev_norm) :].strip()
+        else:
+            # Check suffix/prefix word overlap
+            prev_words = prev_norm.split()
+            cur_words = raw_text.split()
+            overlap = 0
+            max_check = min(len(prev_words), len(cur_words))
+            for k in range(max_check, 1, -1):
+                if [w.lower() for w in cur_words[:k]] == prev_words[-k:]:
+                    overlap = k
+                    break
+            if overlap > 0:
+                raw_text = " ".join(cur_words[overlap:]).strip()
+
+        if not raw_text:
+            continue
+        prev_norm = norm
+        sliced.append({"rel_start": rel_start, "rel_end": rel_end, "text": raw_text})
     return sliced
 
 
@@ -35,12 +63,15 @@ def chunk_cues_for_reels(
     max_words: int = 4,
     color: str = "yellow",
     fontsize: int = 50,
+    max_cues: int = 40,
 ) -> list[SubtitleCue]:
     """Split longer sentences into punchy 3-4 word vertical reel captions with strict non-overlap."""
     pop_cues: list[SubtitleCue] = []
     last_end = 0.0
 
     for item in sliced_cues:
+        if len(pop_cues) >= max_cues:
+            break
         words = re.sub(r"\s+", " ", item["text"]).strip().split()
         if not words:
             continue
@@ -49,6 +80,8 @@ def chunk_cues_for_reels(
         end = max(start + 0.6 * len(chunks), float(item["rel_end"]))
         step = (end - start) / len(chunks)
         for idx, chunk in enumerate(chunks):
+            if len(pop_cues) >= max_cues:
+                break
             c_start = round(start + idx * step, 2)
             c_end = round(min(end, c_start + max(0.55, step)), 2)
             if c_end <= c_start:
