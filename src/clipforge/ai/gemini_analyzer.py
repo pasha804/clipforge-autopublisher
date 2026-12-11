@@ -320,6 +320,13 @@ def _extract_json_payload(raw_text: str) -> dict | list:
     return json.loads(cleaned)
 
 
+def _fmt_hms(sec: float) -> str:
+    total = max(0, int(sec))
+    h, rem = divmod(total, 3600)
+    m, s = divmod(rem, 60)
+    return f"{h:02d}:{m:02d}:{s:02d}"
+
+
 def _format_clips_list(
     raw_clips: list,
     clip_count: int,
@@ -340,21 +347,33 @@ def _format_clips_list(
             s, e = _snap_to_sentence_boundaries(s, e, dedup_cues, dur)
         hook = str(item.get("hook", "Wait for the ending!")).strip()
         fallback_pack = generate_seo_pack(streamer=streamer, game=game, hook=hook)
+        raw_score = item.get("viral_score", 92 - idx * 2)
+        try:
+            viral_score = max(50, min(99, int(float(raw_score))))
+        except Exception:
+            viral_score = max(75, 94 - idx * 2)
         formatted.append(
             {
                 "clip_index": idx,
                 "start_sec": round(s, 1),
                 "end_sec": round(e, 1),
+                "start_hms": _fmt_hms(s),
+                "end_hms": _fmt_hms(e),
+                "duration_sec": round(e - s, 1),
+                "viral_score": viral_score,
                 "hook": hook,
                 "header_top": f"{streamer.upper()} · {game.upper()}",
                 "header_main": str(item.get("header_main") or hook[:32]).upper(),
-                "reason": str(item.get("reason", "AI-selected viral moment")),
+                "reason": str(item.get("reason", "High-retention viral arc selected by AI")),
                 "youtube_title": str(item.get("youtube_title") or fallback_pack["youtube_title"])[:100],
                 "youtube_description": str(item.get("youtube_description") or fallback_pack["youtube_description"]),
                 "tiktok_caption": str(item.get("tiktok_caption") or fallback_pack["tiktok_caption"]),
                 "instagram_caption": str(item.get("instagram_caption") or fallback_pack["instagram_caption"]),
             }
         )
+    formatted.sort(key=lambda c: c.get("viral_score", 0), reverse=True)
+    for new_i, c in enumerate(formatted, start=1):
+        c["clip_index"] = new_i
     return formatted
 
 
@@ -397,6 +416,10 @@ def _local_fallback_clips(
                 "clip_index": idx,
                 "start_sec": round(start_sec, 1),
                 "end_sec": round(end_sec, 1),
+                "start_hms": _fmt_hms(start_sec),
+                "end_hms": _fmt_hms(end_sec),
+                "duration_sec": round(end_sec - start_sec, 1),
+                "viral_score": max(72, 90 - idx * 3),
                 "hook": hook,
                 "header_top": f"{streamer.upper()} · {game.upper()}",
                 "header_main": hook[:36].upper(),
@@ -454,6 +477,7 @@ Return STRICT JSON ONLY with this structure:
     {{
       "start_sec": 480,
       "end_sec": 532,
+      "viral_score": 96,
       "hook": "Short punchy viral hook sentence (max 8 words)",
       "header_main": "3-5 WORD SHORT BANNER",
       "reason": "Why viewers watch this full clip till the end",

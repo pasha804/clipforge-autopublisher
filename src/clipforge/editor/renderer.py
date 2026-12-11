@@ -7,6 +7,7 @@ import subprocess
 from typing import Iterable
 
 from .facecam_locator import FacecamPreset
+from .overlay_gen import render_clip_overlay_png
 from .templates import ViralTemplate, get_template
 
 
@@ -222,6 +223,60 @@ def build_filter_complex(
     )
 
 
+def _build_base_layout_parts(
+    template_id: str,
+    preset: FacecamPreset | None = None,
+) -> tuple[list[str], int]:
+    """Build pure borderless 1080x1920 video layout stages (no ugly drawtext headers) + ASS bottom margin."""
+    tmpl = get_template(template_id)
+    mode = tmpl.layout_mode
+    parts: list[str] = []
+    if mode != "bubble":
+        parts.append(
+            "[0:v]scale=270:480:force_original_aspect_ratio=increase,crop=270:480,boxblur=10:2,scale=1080:1920,eq=brightness=-0.18:saturation=1.18[bg]"
+        )
+
+    if mode in {"split", "cyber"}:
+        if preset:
+            cam_filter = f"[0:v]{preset.facecam.to_ffmpeg_crop()},scale=1080:740:force_original_aspect_ratio=increase,crop=1080:740[cam]"
+            game_filter = f"[0:v]{preset.gameplay.to_ffmpeg_crop()},scale=1080:740:force_original_aspect_ratio=increase,crop=1080:740[game]"
+        else:
+            cam_filter = "[0:v]crop=iw*0.38:ih*0.52:iw*0.60:ih*0.04,scale=1080:740:force_original_aspect_ratio=increase,crop=1080:740[cam]"
+            game_filter = "[0:v]scale=1080:740:force_original_aspect_ratio=increase,crop=1080:740[game]"
+        parts.extend(
+            [
+                cam_filter,
+                game_filter,
+                "[bg][cam]overlay=0:250[bg_cam]",
+                "[bg_cam][game]overlay=0:990[base]",
+            ]
+        )
+        margin_v = 890
+    elif mode == "bubble":
+        if preset:
+            cam_filter = f"[0:v]{preset.facecam.to_ffmpeg_crop()},scale=300:300:force_original_aspect_ratio=increase,crop=300:300[cam]"
+        else:
+            cam_filter = "[0:v]crop=iw*0.28:ih*0.42:iw*0.70:ih*0.05,scale=300:300:force_original_aspect_ratio=increase,crop=300:300[cam]"
+        parts.extend(
+            [
+                "[0:v]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920[fullv]",
+                cam_filter,
+                "[fullv][cam]overlay=745:1090[base]",
+            ]
+        )
+        margin_v = 360
+    else:
+        # podcast / card / news / cinematic: full uncropped 16:9 width cleanly centered on blurred 9:16 canvas
+        parts.extend(
+            [
+                "[0:v]scale=1080:-2:flags=lanczos[mainv]",
+                "[bg][mainv]overlay=0:(H-h)/2[base]",
+            ]
+        )
+        margin_v = 390 if mode != "news" else 340
+    return parts, margin_v
+
+
 def render_vertical_clip(
     input_video: Path | str,
     output_video: Path | str,
@@ -235,10 +290,13 @@ def render_vertical_clip(
     preset_speed: str = "superfast",
     audio_lufs: int = -14,
 ) -> Path:
-    """Render a 1080x1920 MP4 with burned-in synchronized captions and faststart atom."""
+    """Render a 1080x1920 MP4 using designer Pillow RGBA overlay + unlimited libass word-pop captions."""
+    from clipforge.discovery.transcriber import write_ass_file
+
     in_path = Path(input_video)
     out_path = Path(output_video)
     out_path.parent.mkdir(parents=True, exist_ok=True)
+    tmpl = get_template(template_id)
 
     probe = subprocess.run(
         ["ffprobe", "-v", "error", "-select_streams", "a", "-show_entries", "stream=index", "-of", "json", str(in_path)],
@@ -250,32 +308,57 @@ def render_vertical_clip(
     )
     has_audio = bool(json.loads(probe.stdout or "{}").get("streams"))
 
-    fc = build_template_filter_complex(
-        template_id=template_id,
-        header_top=header_top,
-        header_main=header_main,
-        footer_text=footer_text,
-        subtitles=subtitles,
-        preset=preset,
-        audio_lufs=audio_lufs,
-        has_audio=has_audio,
-    )
+    overlay_png = out_path.with_suffix(".overlay.png")
+    ass_path = out_path.with_suffix(".ass")
+    sub_list = list(subtitles or [])
 
-    cmd = ["ffmpeg", "-nostdin", "-y", "-i", str(in_path), "-filter_complex", fc, "-map", "[v]"]
-    if has_audio:
-        cmd.extend(["-map", "[a]", "-c:a", "aac", "-b:a", "192k"])
-    cmd.extend(["-c:v", "libx264", "-preset", preset_speed, "-crf", str(crf), "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(out_path)])
-    res = subprocess.run(
-        cmd,
-        stdin=subprocess.DEVNULL,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-    )
-    if res.returncode != 0:
-        raise RuntimeError(f"FFmpeg render failed: {(res.stderr or '')[-350:]}")
-    return out_path
+    try:
+        render_clip_overlay_png(tmpl, header_top=header_top, header_main=header_main, out_png=overlay_png)
+        parts, margin_v = _build_base_layout_parts(template_id=template_id, preset=preset)
+
+        if sub_list:
+            hl_color = tmpl.secondary_hex if tmpl.layout_mode == "podcast" else tmpl.accent_hex
+            write_ass_file(sub_list, ass_path, highlight_color=hl_color, margin_v=margin_v)
+            ass_esc = str(ass_path.resolve()).replace("\\", "/").replace(":", "\\:").replace("'", "\\'")
+            parts.append("[base][1:v]overlay=0:0[ov]")
+            parts.append(f"[ov]ass='{ass_esc}'[v]")
+        else:
+            parts.append("[base][1:v]overlay=0:0[v]")
+
+        fc = ";".join(parts)
+        if has_audio:
+            fc += f";[0:a]loudnorm=I={audio_lufs}:LRA=11:TP=-1.5[a]"
+
+        cmd = [
+            "ffmpeg",
+            "-nostdin",
+            "-y",
+            "-i",
+            str(in_path),
+            "-i",
+            str(overlay_png),
+            "-filter_complex",
+            fc,
+            "-map",
+            "[v]",
+        ]
+        if has_audio:
+            cmd.extend(["-map", "[a]", "-c:a", "aac", "-b:a", "192k"])
+        cmd.extend(["-c:v", "libx264", "-preset", preset_speed, "-crf", str(crf), "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(out_path)])
+        res = subprocess.run(
+            cmd,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        if res.returncode != 0:
+            raise RuntimeError(f"FFmpeg render failed: {(res.stderr or '')[-400:]}")
+        return out_path
+    finally:
+        overlay_png.unlink(missing_ok=True)
+        ass_path.unlink(missing_ok=True)
 
 
 def extract_thumbnail(video_path: Path | str, out_jpg: Path | str, at_sec: float = 2.0) -> Path:

@@ -2,6 +2,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from clipforge.discovery.transcriber import chunk_cues_for_reels, write_ass_file
+from clipforge.editor.overlay_gen import render_clip_overlay_png
 from clipforge.editor.templates import TEMPLATES, get_template, list_templates
 from clipforge.editor.preview_gen import generate_all_previews
 
@@ -36,6 +38,26 @@ class TestViralTemplates(unittest.TestCase):
             for p in paths:
                 self.assertTrue(p.exists())
                 self.assertGreater(p.stat().st_size, 1500)
+
+    def test_render_clip_overlay_png_and_unlimited_ass_captions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            # Verify all 7 designer RGBA 1080x1920 overlays generate cleanly
+            for tmpl in list_templates():
+                out = render_clip_overlay_png(tmpl, "PASHA_DEV · JAVA", "JAVA MEMORY EXPLAINED", Path(tmp) / f"{tmpl.id}_ov.png")
+                self.assertTrue(out.exists())
+                self.assertGreater(out.stat().st_size, 10000)
+
+            # Verify 65 cues (full 60s clip!) are NOT truncated at 42
+            long_cues = [
+                {"rel_start": i * 0.9, "rel_end": (i + 1) * 0.9, "text": f"Line {i} word one two"}
+                for i in range(60)
+            ]
+            pop = chunk_cues_for_reels(long_cues, max_words=3, max_cues=None)
+            self.assertGreater(len(pop), 60)
+            ass_path = write_ass_file(pop, Path(tmp) / "full.ass")
+            txt = ass_path.read_text(encoding="utf-8")
+            self.assertIn("Dialogue:", txt)
+            self.assertIn("LINE 59", txt)
 
 
 if __name__ == "__main__":

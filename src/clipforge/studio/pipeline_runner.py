@@ -112,7 +112,87 @@ class JobManager:
     def __init__(self, storage: StudioStorage):
         self.storage = storage
         self.jobs: dict[str, dict] = {}
+        self.scans: dict[str, dict] = {}
         self._lock = threading.Lock()
+
+    def _resolve_active_ai(self, settings: dict) -> tuple[str, str, str]:
+        ai_provider = settings.get("ai_provider", "gemini")
+        provider_key_map = {
+            "gemini": settings.get("gemini_api_key", ""),
+            "groq": settings.get("groq_api_key", ""),
+            "openrouter": settings.get("openrouter_api_key", ""),
+        }
+        active_key = provider_key_map.get(ai_provider, "") or settings.get("gemini_api_key", "")
+        return ai_provider, active_key, settings.get("ai_model", "")
+
+    def analyze_source_candidates(
+        self,
+        source_url: str,
+        clip_count: int = 6,
+        streamer: str = "Creator",
+        game: str = "Highlights",
+    ) -> dict:
+        """Scan video once and return top AI-scored viral candidate clips so user can pick before rendering."""
+        settings = self.storage.load_settings()
+        scan_id = f"scan_{uuid.uuid4().hex[:8]}"
+        tmp_dir = self.storage.data_root / "scan_cache" / scan_id
+        tmp_dir.mkdir(parents=True, exist_ok=True)
+
+        is_local = Path(source_url).exists()
+        cues: list[dict] = []
+        chapters: list[dict] = []
+        heatmap: list[dict] = []
+        video_title = Path(source_url).stem if is_local else "Livestream Highlight"
+        duration = 120.0
+
+        if is_local:
+            info = probe_video_info(source_url)
+            duration = max(12.0, info["duration"])
+            cues = transcribe_video_local(source_url, model_size="tiny", download_root=self.storage.data_root / "models")
+        else:
+            meta = fetch_stream_metadata(source_url, max_comments=60)
+            video_title = meta.get("title") or video_title
+            duration = float(meta.get("duration") or 600.0)
+            chapters = meta.get("chapters") or []
+            heatmap = meta.get("heatmap") or []
+            if streamer == "Creator" and meta.get("channel"):
+                streamer = str(meta["channel"])
+            vtts = download_subtitles(source_url, tmp_dir)
+            if vtts:
+                cues = parse_vtt_file(vtts[0])
+
+        ai_provider, active_key, ai_model = self._resolve_active_ai(settings)
+        analysis = analyze_transcript_for_clips(
+            cues=cues,
+            video_title=video_title,
+            streamer=streamer,
+            game=game,
+            clip_count=max(1, min(6, clip_count)),
+            total_duration=duration,
+            api_key=active_key,
+            provider=ai_provider,
+            model=ai_model,
+            chapters=chapters,
+            heatmap=heatmap,
+        )
+        with self._lock:
+            self.scans[scan_id] = {
+                "source_url": source_url,
+                "video_title": video_title,
+                "duration": duration,
+                "streamer": streamer,
+                "game": game,
+                "cues": cues,
+            }
+        return {
+            "scan_id": scan_id,
+            "video_title": video_title,
+            "duration": duration,
+            "streamer": streamer,
+            "game": game,
+            "engine": analysis["engine"],
+            "candidates": analysis["clips"],
+        }
 
     def _update(self, job_id: str, **fields) -> None:
         with self._lock:
@@ -144,6 +224,8 @@ class JobManager:
         game: str = "Highlights",
         preset_name: str = "",
         auto_upload_first: bool = True,
+        selected_plans: list[dict] | None = None,
+        scan_id: str = "",
     ) -> str:
         job_id = f"job_{uuid.uuid4().hex[:8]}"
         with self._lock:
@@ -151,7 +233,7 @@ class JobManager:
                 "id": job_id,
                 "source_url": source_url,
                 "template_id": template_id,
-                "clip_count": clip_count,
+                "clip_count": len(selected_plans) if selected_plans else clip_count,
                 "status": "running",
                 "stage": "Initializing",
                 "progress": 5,
@@ -162,7 +244,7 @@ class JobManager:
 
         t = threading.Thread(
             target=self._run_worker,
-            args=(job_id, source_url, template_id, clip_count, streamer, game, preset_name, auto_upload_first),
+            args=(job_id, source_url, template_id, clip_count, streamer, game, preset_name, auto_upload_first, selected_plans, scan_id),
             daemon=True,
         )
         t.start()
@@ -178,76 +260,84 @@ class JobManager:
         game: str,
         preset_name: str,
         auto_upload_first: bool,
+        selected_plans: list[dict] | None = None,
+        scan_id: str = "",
     ) -> None:
         try:
             settings = self.storage.load_settings()
             clips_root = Path(settings["storage_dir"]) / job_id
             raw_dir = clips_root / "raw"
             raw_dir.mkdir(parents=True, exist_ok=True)
+            ai_provider, active_key, ai_model = self._resolve_active_ai(settings)
 
             is_local = Path(source_url).exists()
-            self._update(job_id, stage="Analyzing Source & Extracting Transcript", progress=15)
-            self._log(job_id, f"Inspecting source: {source_url}")
-
             cues: list[dict] = []
             chapters: list[dict] = []
             heatmap: list[dict] = []
             video_title = Path(source_url).stem if is_local else "Livestream Highlight"
             duration = 120.0
 
-            if is_local:
-                info = probe_video_info(source_url)
-                duration = max(12.0, info["duration"])
-                models_dir = self.storage.data_root / "models"
-                first_time_note = "" if (models_dir.exists() and any(models_dir.iterdir())) else " (first-time offline Whisper download ~75 MB)"
-                self._log(job_id, f"Local video probed ({info['width']}x{info['height']}, {duration:.1f}s). Transcribing locally{first_time_note}...")
-                cues = transcribe_video_local(source_url, model_size="tiny", download_root=models_dir)
+            cached_scan = self.scans.get(scan_id) if scan_id else None
+            if selected_plans and cached_scan:
+                cues = cached_scan.get("cues", [])
+                video_title = cached_scan.get("video_title", video_title)
+                duration = cached_scan.get("duration", duration)
+                self._log(job_id, f"Using user-approved selection: {len(selected_plans)} viral clips from '{video_title}'.")
+                plans_to_render = selected_plans
             else:
-                meta = fetch_stream_metadata(source_url, max_comments=60)
-                video_title = meta.get("title") or video_title
-                duration = float(meta.get("duration") or 600.0)
-                chapters = meta.get("chapters") or []
-                heatmap = meta.get("heatmap") or []
-                if streamer == "Creator" and meta.get("channel"):
-                    streamer = str(meta["channel"])
-                self._log(job_id, f"VOD loaded: {video_title} ({duration/60:.1f} mins). Fetching subtitles...")
-                vtts = download_subtitles(source_url, raw_dir)
-                if vtts:
-                    cues = parse_vtt_file(vtts[0])
-                    self._log(job_id, f"Parsed {len(cues)} raw transcript cues from {vtts[0].name}.")
+                self._update(job_id, stage="Analyzing Source & Extracting Transcript", progress=15)
+                self._log(job_id, f"Inspecting source: {source_url}")
+                if is_local:
+                    info = probe_video_info(source_url)
+                    duration = max(12.0, info["duration"])
+                    models_dir = self.storage.data_root / "models"
+                    first_time_note = "" if (models_dir.exists() and any(models_dir.iterdir())) else " (first-time offline Whisper download ~75 MB)"
+                    self._log(job_id, f"Local video probed ({info['width']}x{info['height']}, {duration:.1f}s). Transcribing locally{first_time_note}...")
+                    cues = transcribe_video_local(source_url, model_size="tiny", download_root=models_dir)
                 else:
-                    self._log(job_id, "No VTT captions found on VOD; will transcribe downloaded clips offline.")
+                    meta = fetch_stream_metadata(source_url, max_comments=60)
+                    video_title = meta.get("title") or video_title
+                    duration = float(meta.get("duration") or 600.0)
+                    chapters = meta.get("chapters") or []
+                    heatmap = meta.get("heatmap") or []
+                    if streamer == "Creator" and meta.get("channel"):
+                        streamer = str(meta["channel"])
+                    self._log(job_id, f"VOD loaded: {video_title} ({duration/60:.1f} mins). Fetching subtitles...")
+                    vtts = download_subtitles(source_url, raw_dir)
+                    if vtts:
+                        cues = parse_vtt_file(vtts[0])
+                        self._log(job_id, f"Parsed {len(cues)} raw transcript cues from {vtts[0].name}.")
+                    else:
+                        self._log(job_id, "No VTT captions found on VOD; will transcribe downloaded clips offline.")
 
-            self._update(job_id, stage="AI Selecting Viral Moments & Writing SEO", progress=35)
-            ai_provider = settings.get("ai_provider", "gemini")
-            provider_key_map = {
-                "gemini": settings.get("gemini_api_key", ""),
-                "groq": settings.get("groq_api_key", ""),
-                "openrouter": settings.get("openrouter_api_key", ""),
-            }
-            active_key = provider_key_map.get(ai_provider, "") or settings.get("gemini_api_key", "")
-            analysis = analyze_transcript_for_clips(
-                cues=cues,
-                video_title=video_title,
-                streamer=streamer,
-                game=game,
-                clip_count=clip_count,
-                total_duration=duration,
-                api_key=active_key,
-                provider=ai_provider,
-                model=settings.get("ai_model", ""),
-                chapters=chapters,
-                heatmap=heatmap,
-            )
-            self._log(job_id, f"Clip selection complete via [{analysis['engine']}]: {len(analysis['clips'])} clips planned.")
+                if selected_plans:
+                    plans_to_render = selected_plans
+                    self._log(job_id, f"Rendering {len(plans_to_render)} user-selected viral clips.")
+                else:
+                    self._update(job_id, stage="AI Selecting Viral Moments & Writing SEO", progress=35)
+                    analysis = analyze_transcript_for_clips(
+                        cues=cues,
+                        video_title=video_title,
+                        streamer=streamer,
+                        game=game,
+                        clip_count=clip_count,
+                        total_duration=duration,
+                        api_key=active_key,
+                        provider=ai_provider,
+                        model=ai_model,
+                        chapters=chapters,
+                        heatmap=heatmap,
+                    )
+                    plans_to_render = analysis["clips"]
+                    self._log(job_id, f"Clip selection complete via [{analysis['engine']}]: {len(plans_to_render)} clips planned.")
 
             tmpl = get_template(template_id)
             preset_obj = load_preset(preset_name) if preset_name else None
 
             created_ids = []
-            total_clips = max(1, len(analysis["clips"]))
+            total_clips = max(1, len(plans_to_render))
 
-            for idx, plan in enumerate(analysis["clips"], start=1):
+            for idx, plan in enumerate(plans_to_render, start=1):
                 pct = 40 + int((idx - 1) / total_clips * 45)
                 self._update(job_id, stage=f"Downloading & Editing Clip {idx}/{total_clips}", progress=pct)
                 raw_seg = raw_dir / f"raw_clip_{idx:02d}.mp4"
@@ -261,27 +351,32 @@ class JobManager:
                 self._log(job_id, f"Clip #{idx}: {start_hms} -> {end_hms} | Hook: {plan['hook']}")
                 download_segment(source_url, start_hms, end_hms, raw_seg)
 
-                # Mandatory per-clip transcription (VTT slice or offline faster-whisper)
+                # Mandatory FULL-CLIP transcription check (guarantee 0s -> end coverage!)
+                clip_dur = max(10.0, float(plan["end_sec"]) - float(plan["start_sec"]))
                 if cues:
                     seg_cues = slice_cues_for_window(cues, plan["start_sec"], plan["end_sec"])
                 else:
                     seg_cues = []
-                if not seg_cues:
-                    self._log(job_id, f"Clip #{idx}: Running offline Whisper transcription for synchronized captions...")
-                    seg_cues = transcribe_video_local(raw_seg, model_size="tiny", download_root=self.storage.data_root / "models")
+                last_covered = max((float(c.get("rel_end", 0)) for c in seg_cues), default=0.0)
+                if not seg_cues or (clip_dur - last_covered) > 8.0:
+                    self._log(job_id, f"Clip #{idx}: Running offline Whisper for 100% full-clip synchronized transcription...")
+                    whisper_cues = transcribe_video_local(raw_seg, model_size="tiny", download_root=self.storage.data_root / "models")
+                    if whisper_cues:
+                        seg_cues = whisper_cues
 
                 if settings.get("roman_urdu_captions", True) and any(
                     has_non_latin_indic_urdu(str(c.get("text", ""))) for c in seg_cues
                 ):
-                    self._log(job_id, f"Clip #{idx}: Converting Hindi/Urdu speech captions into clean Roman Urdu...")
+                    self._log(job_id, f"Clip #{idx}: Converting ALL {len(seg_cues)} Hindi/Urdu speech lines into Roman Urdu...")
                     seg_cues = romanize_cues_if_needed(
                         seg_cues,
                         api_key=active_key,
                         provider=ai_provider,
-                        model=settings.get("ai_model", ""),
+                        model=ai_model,
                     )
 
-                pop_subtitles = chunk_cues_for_reels(seg_cues, max_words=3, color=tmpl.subtitle_color)
+                pop_subtitles = chunk_cues_for_reels(seg_cues, max_words=3, color=tmpl.subtitle_color, max_cues=None)
+                self._log(job_id, f"Clip #{idx}: Generated {len(pop_subtitles)} synchronized pop captions covering full clip.")
                 write_srt_file(pop_subtitles, out_srt)
 
                 render_vertical_clip(

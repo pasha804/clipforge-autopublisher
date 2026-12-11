@@ -63,6 +63,13 @@ class LicenseActivatePayload(BaseModel):
     license_key: str
 
 
+class AnalyzePayload(BaseModel):
+    source_url: str
+    clip_count: int = 6
+    streamer: str = "Creator"
+    game: str = "Highlights"
+
+
 class JobStartPayload(BaseModel):
     source_url: str
     template_id: str = "split_stack"
@@ -71,6 +78,8 @@ class JobStartPayload(BaseModel):
     game: str = "Highlights"
     preset_name: str = ""
     auto_upload_first: bool = True
+    selected_plans: list[dict] | None = None
+    scan_id: str = ""
 
 
 class PublishPayload(BaseModel):
@@ -269,7 +278,20 @@ def create_app(data_root: Path | str | None = None, start_scheduler: bool = True
         removed = disconnect_account(settings["sessions_dir"], platform_key)
         return {"disconnected": True, "removed": removed, "platform": platform_key}
 
-    # --- AI Stream Clipping Pipeline ---
+    # --- AI Viral Moment Scanner (Review Before Rendering) & Clipping Pipeline ---
+    @app.post("/api/analyze")
+    def api_analyze_candidates(payload: AnalyzePayload):
+        try:
+            result = job_mgr.analyze_source_candidates(
+                source_url=payload.source_url.strip(),
+                clip_count=max(1, min(6, payload.clip_count)),
+                streamer=payload.streamer.strip() or "Creator",
+                game=payload.game.strip() or "Highlights",
+            )
+            return result
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
     @app.post("/api/jobs")
     def api_start_job(payload: JobStartPayload):
         job_id = job_mgr.start_pipeline_job(
@@ -280,6 +302,8 @@ def create_app(data_root: Path | str | None = None, start_scheduler: bool = True
             game=payload.game.strip() or "Highlights",
             preset_name=payload.preset_name.strip(),
             auto_upload_first=payload.auto_upload_first,
+            selected_plans=payload.selected_plans,
+            scan_id=payload.scan_id.strip(),
         )
         return {"job_id": job_id}
 

@@ -529,7 +529,21 @@
         <input type="checkbox" id="inp-autoupload" checked>
         <span>Automatically upload Clip #1 to connected YouTube Shorts &amp; TikTok on finish</span>
       </label>
-      <button id="btn-start" class="btn" onclick="startPipeline()">Analyze, Transcribe, Edit &amp; Auto-Upload</button>
+      <div style="display:flex; gap:10px; flex-wrap:wrap;">
+        <button id="btn-scan" class="btn btn-secondary" onclick="scanViralMoments()">🔍 1. Scan &amp; Review Viral Moments First</button>
+        <button id="btn-start" class="btn" onclick="startPipeline(false)">⚡ 1-Click Auto-Pilot (Pick, Edit &amp; Upload)</button>
+      </div>
+    </div>
+
+    <div id="scan-panel" class="panel" style="display:none;">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
+        <div>
+          <div class="panel-title" style="margin:0;">AI Found These Viral Moments — Pick Which Clips to Render</div>
+          <div id="scan-meta" style="font-size:12px; color:var(--muted); margin-top:4px;"></div>
+        </div>
+        <button id="btn-render-picked" class="btn btn-emerald" onclick="startPipeline(true)">Render Selected Clips &amp; Auto-Upload #1</button>
+      </div>
+      <div id="scan-candidates"></div>
     </div>
 
     <div id="job-panel" class="panel" style="display:none;">
@@ -990,11 +1004,81 @@ async function disconnectPlatform(key) {
   loadAccounts();
 }
 
-async function startPipeline() {
+let lastScanId = '';
+let lastScanCandidates = [];
+
+async function scanViralMoments() {
   const url = document.getElementById('inp-url').value.trim();
   if (!url) { alert('Please enter a YouTube stream/video URL or local MP4 path.'); return; }
-  const btn = document.getElementById('btn-start');
+  const btn = document.getElementById('btn-scan');
   btn.disabled = true;
+  btn.textContent = 'Scanning Full Video with AI...';
+  const panel = document.getElementById('scan-panel');
+  const box = document.getElementById('scan-candidates');
+  const meta = document.getElementById('scan-meta');
+  panel.style.display = 'block';
+  meta.textContent = 'Analyzing full video transcript, chapters, and viewer peaks...';
+  box.innerHTML = '<div style="color:var(--muted); font-size:13px;">Please wait 15–30 seconds while AI ranks the most engaging moments...</div>';
+
+  try {
+    const res = await fetch('/api/analyze', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        source_url: url,
+        clip_count: parseInt(document.getElementById('inp-count').value, 10),
+        streamer: document.getElementById('inp-streamer').value.trim() || 'Creator',
+        game: document.getElementById('inp-game').value.trim() || 'Highlights'
+      })
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || 'Scan failed');
+    lastScanId = data.scan_id || '';
+    lastScanCandidates = data.candidates || [];
+    meta.textContent = `Engine: ${data.engine} · "${data.video_title}" (${(data.duration/60).toFixed(1)} mins) · Check the clips you want to build:`;
+    box.innerHTML = '';
+    lastScanCandidates.forEach((c, idx) => {
+      const row = document.createElement('div');
+      row.className = 'sched-item';
+      row.innerHTML = `
+        <label style="display:flex; align-items:flex-start; gap:12px; width:100%; cursor:pointer;">
+          <input type="checkbox" class="cand-check" data-idx="${idx}" checked style="margin-top:4px; width:18px; height:18px; accent-color:var(--amber);">
+          <div style="flex:1;">
+            <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+              <span class="plat-pill ok">🔥 Score ${c.viral_score || 90}/100</span>
+              <span class="sched-time">${c.start_hms || c.start_sec} → ${c.end_hms || c.end_sec} (${c.duration_sec || ''}s)</span>
+              <span style="font-size:13px; font-weight:800; color:var(--text);">${c.header_main || ''}</span>
+            </div>
+            <div style="font-size:13px; color:#E2E8F0; margin-top:5px;"><strong>Hook:</strong> ${c.hook || ''}</div>
+            <div style="font-size:12px; color:var(--muted); margin-top:3px;"><strong>Why Viral:</strong> ${c.reason || ''}</div>
+          </div>
+        </label>`;
+      box.appendChild(row);
+    });
+  } catch (err) {
+    meta.textContent = 'Scan error';
+    box.innerHTML = `<div style="color:#F87171;">✗ ${err.message}</div>`;
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '🔍 1. Scan & Review Viral Moments First';
+  }
+}
+
+async function startPipeline(useScannedSelection = false) {
+  const url = document.getElementById('inp-url').value.trim();
+  if (!url) { alert('Please enter a YouTube stream/video URL or local MP4 path.'); return; }
+
+  let pickedPlans = null;
+  if (useScannedSelection) {
+    const checked = Array.from(document.querySelectorAll('.cand-check:checked')).map(el => parseInt(el.dataset.idx, 10));
+    if (!checked.length) { alert('Select at least one viral moment to render.'); return; }
+    pickedPlans = checked.map(i => lastScanCandidates[i]).filter(Boolean);
+  }
+
+  const btn = document.getElementById('btn-start');
+  const btnPick = document.getElementById('btn-render-picked');
+  btn.disabled = true;
+  if (btnPick) btnPick.disabled = true;
   document.getElementById('job-panel').style.display = 'block';
   document.getElementById('job-logs').textContent = 'Launching ClipForge AI pipeline...';
   document.getElementById('job-bar').style.width = '8%';
@@ -1009,7 +1093,9 @@ async function startPipeline() {
       streamer: document.getElementById('inp-streamer').value.trim() || 'Creator',
       game: document.getElementById('inp-game').value.trim() || 'Highlights',
       preset_name: document.getElementById('inp-preset').value,
-      auto_upload_first: document.getElementById('inp-autoupload').checked
+      auto_upload_first: document.getElementById('inp-autoupload').checked,
+      selected_plans: pickedPlans,
+      scan_id: useScannedSelection ? lastScanId : ''
     })
   });
   const data = await res.json();
@@ -1031,6 +1117,8 @@ async function pollJob() {
   if (job.status === 'completed' || job.status === 'failed') {
     clearInterval(jobPoller);
     document.getElementById('btn-start').disabled = false;
+    const bp = document.getElementById('btn-render-picked');
+    if (bp) bp.disabled = false;
     loadClips();
     if (job.status === 'completed') {
       setTimeout(() => switchTab('dashboard', document.querySelectorAll('.nav-btn')[1]), 800);
