@@ -176,6 +176,10 @@ def download_segment(url: str, start_ts: str, end_ts: str, output_file: Path | s
         "merge_output_format": "mp4",
         "download_ranges": download_range_func(None, [(start_sec, end_sec)]),
         "force_keyframes_at_cuts": True,
+        "concurrent_fragment_downloads": 6,
+        "retries": 3,
+        "fragment_retries": 3,
+        "socket_timeout": 20,
         "outtmpl": out_tmpl,
         "overwrites": True,
     }

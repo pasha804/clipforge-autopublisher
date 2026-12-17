@@ -18,6 +18,7 @@ from clipforge.discovery.transcriber import (
 )
 from clipforge.editor.facecam_locator import load_preset
 from clipforge.editor.renderer import extract_thumbnail, probe_video_info, render_vertical_clip
+from clipforge.editor.smart_editor import trim_dead_air_and_remap_cues
 from clipforge.editor.templates import get_template
 from clipforge.publisher.facebook_reels import publish_facebook_post
 from clipforge.publisher.instagram_reels import publish_instagram_reel
@@ -226,6 +227,7 @@ class JobManager:
         auto_upload_first: bool = True,
         selected_plans: list[dict] | None = None,
         scan_id: str = "",
+        trim_silence: bool = False,
     ) -> str:
         job_id = f"job_{uuid.uuid4().hex[:8]}"
         with self._lock:
@@ -244,7 +246,7 @@ class JobManager:
 
         t = threading.Thread(
             target=self._run_worker,
-            args=(job_id, source_url, template_id, clip_count, streamer, game, preset_name, auto_upload_first, selected_plans, scan_id),
+            args=(job_id, source_url, template_id, clip_count, streamer, game, preset_name, auto_upload_first, selected_plans, scan_id, trim_silence),
             daemon=True,
         )
         t.start()
@@ -262,6 +264,7 @@ class JobManager:
         auto_upload_first: bool,
         selected_plans: list[dict] | None = None,
         scan_id: str = "",
+        trim_silence: bool = False,
     ) -> None:
         try:
             settings = self.storage.load_settings()
@@ -375,12 +378,21 @@ class JobManager:
                         model=ai_model,
                     )
 
+                render_input = raw_seg
+                if trim_silence:
+                    trimmed_seg = raw_dir / f"trimmed_clip_{idx:02d}.mp4"
+                    render_input, seg_cues, saved_sec = trim_dead_air_and_remap_cues(
+                        raw_seg, trimmed_seg, seg_cues, duration=clip_dur
+                    )
+                    if saved_sec > 0:
+                        self._log(job_id, f"Clip #{idx}: Auto Jump-Cut trimmed {saved_sec:.1f}s of dead pauses & re-synced captions.")
+
                 pop_subtitles = chunk_cues_for_reels(seg_cues, max_words=3, color=tmpl.subtitle_color, max_cues=None)
                 self._log(job_id, f"Clip #{idx}: Generated {len(pop_subtitles)} synchronized pop captions covering full clip.")
                 write_srt_file(pop_subtitles, out_srt)
 
                 render_vertical_clip(
-                    input_video=raw_seg,
+                    input_video=render_input,
                     output_video=out_mp4,
                     header_top=plan["header_top"],
                     header_main=plan["header_main"],

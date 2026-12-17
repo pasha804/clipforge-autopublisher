@@ -553,10 +553,16 @@
     </div>
 
     <div class="panel" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:14px;">
-      <label class="check-row">
-        <input type="checkbox" id="inp-autoupload" checked>
-        <span>Automatically upload Clip #1 to connected YouTube Shorts &amp; TikTok on finish</span>
-      </label>
+      <div style="display:flex; flex-direction:column; gap:8px;">
+        <label class="check-row">
+          <input type="checkbox" id="inp-autoupload" checked>
+          <span>Automatically upload Clip #1 to connected YouTube Shorts &amp; TikTok on finish</span>
+        </label>
+        <label class="check-row">
+          <input type="checkbox" id="inp-trim-silence">
+          <span>⚡ Auto Jump-Cut: trim awkward dead pauses (&gt;0.75s) automatically (recommended for podcasts &amp; talking-head)</span>
+        </label>
+      </div>
       <div style="display:flex; gap:10px; flex-wrap:wrap;">
         <button id="btn-scan" class="btn btn-secondary" onclick="scanViralMoments()">🔍 1. Scan &amp; Review Viral Moments First</button>
         <button id="btn-start" class="btn" onclick="startPipeline(false)">⚡ 1-Click Auto-Pilot (Pick, Edit &amp; Upload)</button>
@@ -1007,28 +1013,67 @@ async function loadAccounts() {
   data.accounts.forEach(a => {
     const card = document.createElement('div');
     card.className = 'acc-card';
+    const busy = ['opening_browser', 'waiting_for_login', 'login_detected'].includes(a.connect_state);
+    const verifiedNote = a.verified_at ? ` · Verified ${a.verified_at}` : '';
+    const detailHtml = a.connect_detail
+      ? `<div id="acc-msg-${a.id}" style="font-size:11.5px; margin-top:5px; color:${a.connect_state === 'error' ? '#F87171' : (a.connect_state === 'login_detected' || a.connect_state === 'connected' ? '#34D399' : 'var(--amber)')};">${a.connect_detail}</div>`
+      : `<div id="acc-msg-${a.id}" style="font-size:11.5px; margin-top:5px; color:var(--muted);"></div>`;
     card.innerHTML = `
       <div>
         <div style="font-size:15px; font-weight:700;">${a.name}</div>
         <div class="acc-status ${a.connected ? 'on' : 'off'}">
-          ${a.connected ? '● Permanently Connected (Saved on PC)' : '○ Not Connected Yet'}
+          ${a.connected ? `● Permanently Connected${verifiedNote}` : '○ Not Connected Yet'}
         </div>
+        ${detailHtml}
       </div>
-      <div style="display:flex; gap:8px;">
-        <button class="btn ${a.connected ? 'btn-secondary' : ''} btn-sm" onclick="connectPlatform('${a.id}')">
-          ${a.connected ? 'Re-Login' : 'Connect Account'}
+      <div style="display:flex; gap:8px; flex-wrap:wrap;">
+        <button class="btn ${a.connected ? 'btn-secondary' : ''} btn-sm" ${busy ? 'disabled' : ''} onclick="connectPlatform('${a.id}')">
+          ${busy ? 'Browser Open...' : (a.connected ? 'Re-Login' : 'Connect Account')}
         </button>
+        ${a.connected ? `<button class="btn btn-secondary btn-sm" onclick="verifyPlatform('${a.id}')">Test Login</button>` : ''}
         ${a.connected ? `<button class="btn btn-danger btn-sm" onclick="disconnectPlatform('${a.id}')">Logout</button>` : ''}
       </div>`;
     grid.appendChild(card);
   });
 }
 
+const activeAccountPolls = {};
+
 async function connectPlatform(key) {
+  const msgEl = document.getElementById('acc-msg-' + key);
+  if (msgEl) { msgEl.style.color = 'var(--amber)'; msgEl.textContent = 'Opening stealth Chrome/Edge...'; }
   const res = await fetch('/api/accounts/connect/' + key, { method: 'POST' });
   const data = await res.json();
-  alert(data.message);
-  setTimeout(loadAccounts, 6000);
+  if (msgEl) { msgEl.textContent = data.message || 'Browser opening...'; }
+  if (activeAccountPolls[key]) clearInterval(activeAccountPolls[key]);
+  activeAccountPolls[key] = setInterval(async () => {
+    try {
+      const sr = await fetch('/api/accounts/connect-status/' + key);
+      const st = await sr.json();
+      const el = document.getElementById('acc-msg-' + key);
+      if (el && st.detail) {
+        el.style.color = st.state === 'error' ? '#F87171' : (['connected', 'login_detected'].includes(st.state) ? '#34D399' : 'var(--amber)');
+        el.textContent = st.detail;
+      }
+      if (['connected', 'incomplete', 'error', 'idle'].includes(st.state)) {
+        clearInterval(activeAccountPolls[key]);
+        delete activeAccountPolls[key];
+        loadAccounts();
+      }
+    } catch (_) {}
+  }, 2000);
+}
+
+async function verifyPlatform(key) {
+  const msgEl = document.getElementById('acc-msg-' + key);
+  if (msgEl) { msgEl.style.color = 'var(--amber)'; msgEl.textContent = 'Testing live login session headlessly...'; }
+  const res = await fetch('/api/accounts/verify/' + key, { method: 'POST' });
+  const data = await res.json();
+  loadAccounts();
+  if (msgEl) {
+    msgEl.style.color = data.ok ? '#34D399' : '#F87171';
+    msgEl.textContent = data.message;
+  }
 }
 
 async function disconnectPlatform(key) {
@@ -1127,6 +1172,7 @@ async function startPipeline(useScannedSelection = false) {
       game: document.getElementById('inp-game').value.trim() || 'Highlights',
       preset_name: document.getElementById('inp-preset').value,
       auto_upload_first: document.getElementById('inp-autoupload').checked,
+      trim_silence: document.getElementById('inp-trim-silence').checked,
       selected_plans: pickedPlans,
       scan_id: useScannedSelection ? lastScanId : ''
     })

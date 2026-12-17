@@ -1,31 +1,53 @@
-"""Persistent Playwright browser session manager for YouTube, TikTok, Instagram, and Facebook."""
+"""Stealth persistent browser session manager (Patchright-first) for YouTube, TikTok, Instagram, and Facebook."""
 
+from datetime import datetime, timezone
 import json
 from pathlib import Path
 import shutil
-from playwright.sync_api import sync_playwright
+import time
+from typing import Callable
+
+
+def get_sync_playwright():
+    """Prefer Patchright (anti-bot stealth + bundled driver) with seamless fallback to Playwright."""
+    try:
+        from patchright.sync_api import sync_playwright as _sp  # type: ignore
+
+        return _sp, "patchright"
+    except Exception:
+        from playwright.sync_api import sync_playwright as _sp  # type: ignore
+
+        return _sp, "playwright"
 
 
 PLATFORMS = {
     "tiktok": {
         "url": "https://www.tiktok.com/login",
-        "verify_url": "https://www.tiktok.com/creator-center/upload",
+        "verify_url": "https://www.tiktok.com/tiktokstudio/upload",
         "name": "TikTok",
+        "auth_cookies": {"sessionid", "sessionid_ss", "sid_tt", "uid_tt", "sid_guard"},
+        "login_url_markers": ("/login", "login?"),
     },
     "instagram": {
         "url": "https://www.instagram.com/accounts/login/",
         "verify_url": "https://www.instagram.com/",
         "name": "Instagram",
+        "auth_cookies": {"sessionid", "ds_user_id"},
+        "login_url_markers": ("/accounts/login",),
     },
     "youtube": {
         "url": "https://studio.youtube.com",
         "verify_url": "https://studio.youtube.com",
         "name": "YouTube Studio",
+        "auth_cookies": {"SID", "SAPISID", "__Secure-3PSID", "__Secure-1PSID", "HSID", "LOGIN_INFO"},
+        "login_url_markers": ("accounts.google.com", "ServiceLogin", "signin"),
     },
     "facebook": {
         "url": "https://www.facebook.com/",
         "verify_url": "https://www.facebook.com/",
         "name": "Facebook",
+        "auth_cookies": {"c_user", "xs"},
+        "login_url_markers": ("/login", "login.php"),
     },
 }
 
@@ -39,41 +61,70 @@ def get_session_dir(sessions_root: Path | str, platform_key: str) -> Path:
     return path
 
 
+def has_authenticated_cookies(state_data: dict, platform_key: str) -> bool:
+    """Verify whether a Playwright/Patchright storage_state contains genuine logged-in auth cookies."""
+    info = PLATFORMS.get(platform_key)
+    if not info:
+        return False
+    auth_names = info["auth_cookies"]
+    cookies = state_data.get("cookies") or []
+    for ck in cookies:
+        name = str(ck.get("name") or "")
+        val = str(ck.get("value") or "").strip()
+        if name in auth_names and val:
+            return True
+    return False
+
+
 def is_platform_connected(sessions_root: Path | str, platform_key: str) -> bool:
-    """Check whether a non-empty persisted Playwright storage state or Chromium profile exists."""
+    """Return True only when genuine persisted auth cookies exist (eliminates false-positive empty profiles)."""
+    if platform_key not in PLATFORMS:
+        return False
     root = Path(sessions_root)
     state_file = root / f"{platform_key}_state.json"
     if state_file.exists():
         try:
             data = json.loads(state_file.read_text(encoding="utf-8"))
-            if data.get("cookies") or data.get("origins"):
+            if has_authenticated_cookies(data, platform_key):
                 return True
         except Exception:
             pass
 
-    default_dir = root / platform_key / "Default"
-    if default_dir.exists():
-        cookie_markers = [
-            default_dir / "Cookies",
-            default_dir / "Network" / "Cookies",
-            default_dir / "Local Storage",
-            default_dir / "Preferences",
-        ]
-        return any(m.exists() for m in cookie_markers)
+    auth_meta = root / f"{platform_key}_auth.json"
+    if auth_meta.exists():
+        try:
+            meta = json.loads(auth_meta.read_text(encoding="utf-8"))
+            if meta.get("verified") is True:
+                return True
+        except Exception:
+            pass
+
     return False
 
 
+def get_account_metadata(sessions_root: Path | str, platform_key: str) -> dict:
+    """Read saved auth verification metadata (last verified timestamp, engine) for UI display."""
+    auth_meta = Path(sessions_root) / f"{platform_key}_auth.json"
+    if auth_meta.exists():
+        try:
+            return json.loads(auth_meta.read_text(encoding="utf-8"))
+        except Exception:
+            pass
+    return {}
+
+
 def disconnect_account(sessions_root: Path | str, platform_key: str) -> bool:
-    """Clear saved browser session and storage state for a platform."""
+    """Clear saved browser session, storage state, and auth verification metadata for a platform."""
     if platform_key not in PLATFORMS:
         raise ValueError(f"Unsupported platform '{platform_key}'")
     root = Path(sessions_root)
-    state_file = root / f"{platform_key}_state.json"
-    profile_dir = root / platform_key
     removed = False
-    if state_file.exists():
-        state_file.unlink()
-        removed = True
+    for fname in (f"{platform_key}_state.json", f"{platform_key}_auth.json"):
+        fp = root / fname
+        if fp.exists():
+            fp.unlink()
+            removed = True
+    profile_dir = root / platform_key
     if profile_dir.exists():
         shutil.rmtree(profile_dir, ignore_errors=True)
         removed = True
@@ -86,16 +137,22 @@ def launch_persistent_browser(
     headless: bool = False,
     browser_channel: str = "auto",
 ):
-    """Launch persistent Chromium context using system Chrome/Edge when preferred, with bundled fallback."""
+    """Launch stealth persistent Chromium context preferring real Chrome/Edge to avoid Google/TikTok blocks."""
     kwargs = {
         "user_data_dir": str(user_data_dir),
         "headless": headless,
-        "viewport": {"width": 1280, "height": 850},
-        "args": ["--disable-blink-features=AutomationControlled"],
+        "viewport": {"width": 1280, "height": 860},
+        "ignore_default_args": ["--enable-automation"],
+        "args": [
+            "--disable-blink-features=AutomationControlled",
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--disable-infobars",
+        ],
     }
     channels_to_try: list[str | None]
     if browser_channel in {"chrome", "msedge"}:
-        channels_to_try = [browser_channel, None]
+        channels_to_try = [browser_channel, "msedge" if browser_channel == "chrome" else "chrome", None]
     elif browser_channel == "auto":
         channels_to_try = ["chrome", "msedge", None]
     else:
@@ -111,41 +168,170 @@ def launch_persistent_browser(
         except Exception as exc:
             last_err = exc
             continue
-    raise RuntimeError(f"Unable to launch browser context: {last_err}")
+    raise RuntimeError(
+        f"Unable to launch Chrome/Edge browser context ({last_err}). "
+        "Please make sure Google Chrome or Microsoft Edge is installed and not locking the profile."
+    )
+
+
+def _write_auth_meta(sessions_root: Path, platform_key: str, verified: bool, engine: str, cookie_count: int) -> None:
+    meta_file = sessions_root / f"{platform_key}_auth.json"
+    meta_file.write_text(
+        json.dumps(
+            {
+                "platform": platform_key,
+                "verified": verified,
+                "engine": engine,
+                "cookie_count": cookie_count,
+                "verified_at": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
+            },
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
 
 
 def connect_account(
     sessions_root: Path | str,
     platform_key: str,
     browser_channel: str = "auto",
-    wait_seconds: int = 0,
+    wait_seconds: int = 300,
+    status_cb: Callable[[str, str], None] | None = None,
 ) -> Path:
-    """Launch an interactive persistent browser context for permanent one-time manual login."""
+    """Launch an interactive stealth browser for permanent one-time login with live cookie capture."""
     info = PLATFORMS[platform_key]
-    session_dir = get_session_dir(sessions_root, platform_key)
+    root = Path(sessions_root)
+    session_dir = get_session_dir(root, platform_key)
+    state_file = root / f"{platform_key}_state.json"
 
-    with sync_playwright() as p:
-        context = launch_persistent_browser(p, session_dir, headless=False, browser_channel=browser_channel)
-        page = context.pages[0] if context.pages else context.new_page()
-        page.goto(info["url"], wait_until="domcontentloaded", timeout=60000)
-
-        if wait_seconds > 0:
+    def emit(state: str, detail: str) -> None:
+        if status_cb:
             try:
-                page.wait_for_event("close", timeout=wait_seconds * 1000)
+                status_cb(state, detail)
             except Exception:
                 pass
-        else:
-            print(f"\nOpening persistent browser for {info['name']}...")
-            print("Log in manually, then return here and press ENTER.")
-            input(">>> Press ENTER after completing login in browser: ")
 
-        state_file = Path(sessions_root) / f"{platform_key}_state.json"
-        try:
-            context.storage_state(path=str(state_file))
-        except Exception:
-            pass
-        try:
-            context.close()
-        except Exception:
-            pass
-        return session_dir
+    sync_pw, engine_name = get_sync_playwright()
+    emit("opening_browser", f"Opening stealth browser ({engine_name}) for {info['name']}...")
+
+    logged_in = False
+    last_cookie_count = 0
+
+    try:
+        with sync_pw() as p:
+            context = launch_persistent_browser(p, session_dir, headless=False, browser_channel=browser_channel)
+            closed_flag = {"closed": False}
+
+            def _on_close(*_args):
+                closed_flag["closed"] = True
+
+            context.on("close", _on_close)
+            page = context.pages[0] if context.pages else context.new_page()
+            try:
+                page.goto(info["url"], wait_until="domcontentloaded", timeout=60000)
+            except Exception:
+                pass
+
+            emit(
+                "waiting_for_login",
+                f"Browser opened for {info['name']}. Complete sign-in, then close the browser window.",
+            )
+
+            if wait_seconds > 0:
+                deadline = time.time() + wait_seconds
+                while not closed_flag["closed"] and time.time() < deadline:
+                    try:
+                        if not context.pages:
+                            break
+                        state_data = context.storage_state(path=str(state_file))
+                        last_cookie_count = len(state_data.get("cookies") or [])
+                        if has_authenticated_cookies(state_data, platform_key):
+                            if not logged_in:
+                                logged_in = True
+                                _write_auth_meta(root, platform_key, True, engine_name, last_cookie_count)
+                                emit(
+                                    "login_detected",
+                                    f"✓ {info['name']} login verified! You can close the browser window now.",
+                                )
+                    except Exception:
+                        if closed_flag["closed"]:
+                            break
+                    time.sleep(2.5)
+            else:
+                print(f"\nOpening persistent browser for {info['name']}...")
+                print("Log in manually, then return here and press ENTER.")
+                input(">>> Press ENTER after completing login in browser: ")
+                try:
+                    state_data = context.storage_state(path=str(state_file))
+                    last_cookie_count = len(state_data.get("cookies") or [])
+                    logged_in = has_authenticated_cookies(state_data, platform_key)
+                except Exception:
+                    pass
+
+            if not closed_flag["closed"]:
+                try:
+                    state_data = context.storage_state(path=str(state_file))
+                    last_cookie_count = len(state_data.get("cookies") or [])
+                    if has_authenticated_cookies(state_data, platform_key):
+                        logged_in = True
+                except Exception:
+                    pass
+                try:
+                    context.close()
+                except Exception:
+                    pass
+    except Exception as exc:
+        emit("error", f"Browser launch failed: {exc}")
+        raise
+
+    if logged_in or is_platform_connected(root, platform_key):
+        _write_auth_meta(root, platform_key, True, engine_name, last_cookie_count)
+        emit("connected", f"✓ {info['name']} permanently connected and verified on this PC.")
+    else:
+        emit(
+            "incomplete",
+            f"Browser closed before {info['name']} login completed. Click Connect Account and finish signing in.",
+        )
+    return session_dir
+
+
+def verify_platform_session(
+    sessions_root: Path | str,
+    platform_key: str,
+    browser_channel: str = "auto",
+) -> tuple[bool, str]:
+    """Live-test a saved platform session headlessly to confirm cookies are still active."""
+    if platform_key not in PLATFORMS:
+        return False, f"Unsupported platform: {platform_key}"
+    info = PLATFORMS[platform_key]
+    root = Path(sessions_root)
+    if not is_platform_connected(root, platform_key):
+        return False, f"{info['name']} is not connected yet. Click Connect Account first."
+
+    session_dir = get_session_dir(root, platform_key)
+    state_file = root / f"{platform_key}_state.json"
+    sync_pw, engine_name = get_sync_playwright()
+
+    try:
+        with sync_pw() as p:
+            ctx = launch_persistent_browser(p, session_dir, headless=True, browser_channel=browser_channel)
+            try:
+                page = ctx.pages[0] if ctx.pages else ctx.new_page()
+                page.goto(info["verify_url"], wait_until="domcontentloaded", timeout=40000)
+                time.sleep(3)
+                final_url = page.url.lower()
+                state_data = ctx.storage_state(path=str(state_file))
+                has_auth = has_authenticated_cookies(state_data, platform_key)
+                hit_login = any(m.lower() in final_url for m in info["login_url_markers"])
+                if has_auth and not hit_login:
+                    _write_auth_meta(root, platform_key, True, engine_name, len(state_data.get("cookies") or []))
+                    return True, f"✓ {info['name']} session is live and active ({engine_name})."
+                _write_auth_meta(root, platform_key, False, engine_name, len(state_data.get("cookies") or []))
+                return False, f"{info['name']} session expired (redirected to login). Please click Re-Login."
+            finally:
+                try:
+                    ctx.close()
+                except Exception:
+                    pass
+    except Exception as exc:
+        return False, f"Verification check error: {exc}"

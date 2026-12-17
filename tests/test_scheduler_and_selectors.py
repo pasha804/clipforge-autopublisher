@@ -34,10 +34,14 @@ class TestSchedulerAndSelectors(unittest.TestCase):
             storage = StudioStorage(data_root=tmp)
             media = Path(tmp) / "daily_post.mp4"
             media.write_bytes(b"fake_video_bytes")
-            # Create dummy cookie files so all 3 platforms count as connected
+            # Create genuine platform auth cookie fixtures so all 3 platforms count as connected
             sess_root = Path(storage.load_settings()["sessions_dir"])
-            for plat in ("facebook", "tiktok", "instagram"):
-                (sess_root / f"{plat}_state.json").write_text('{"cookies":[{"name":"sid","value":"1"}]}', encoding="utf-8")
+            cookie_map = {"facebook": "c_user", "tiktok": "sessionid", "instagram": "sessionid"}
+            for plat, ck_name in cookie_map.items():
+                (sess_root / f"{plat}_state.json").write_text(
+                    f'{{"cookies":[{{"name":"{ck_name}","value":"auth_token_1"}}]}}',
+                    encoding="utf-8",
+                )
 
             due_time = (datetime.now() - timedelta(minutes=2)).strftime("%Y-%m-%dT%H:%M")
             post = storage.upsert_scheduled_post(

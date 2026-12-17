@@ -6,6 +6,7 @@ from pathlib import Path
 import subprocess
 from typing import Iterable
 
+from .face_tracker import detect_smart_face_crop, extract_best_thumbnail
 from .facecam_locator import FacecamPreset
 from .overlay_gen import BUBBLE_SIZE, BUBBLE_X, BUBBLE_Y, render_circle_mask_png, render_clip_overlay_png
 from .templates import ViralTemplate, get_template
@@ -226,6 +227,7 @@ def build_filter_complex(
 def _build_base_layout_parts(
     template_id: str,
     preset: FacecamPreset | None = None,
+    face_crop: tuple[int, int, int, int] | None = None,
 ) -> tuple[list[str], int]:
     """Build pure borderless 1080x1920 video layout stages (no ugly drawtext headers) + ASS bottom margin."""
     tmpl = get_template(template_id)
@@ -240,6 +242,10 @@ def _build_base_layout_parts(
         if preset:
             cam_filter = f"[0:v]{preset.facecam.to_ffmpeg_crop()},scale=1080:740:force_original_aspect_ratio=increase,crop=1080:740[cam]"
             game_filter = f"[0:v]{preset.gameplay.to_ffmpeg_crop()},scale=1080:740:force_original_aspect_ratio=increase,crop=1080:740[game]"
+        elif face_crop:
+            fw, fh, fx, fy = face_crop
+            cam_filter = f"[0:v]crop={fw}:{fh}:{fx}:{fy},scale=1080:740:force_original_aspect_ratio=increase,crop=1080:740[cam]"
+            game_filter = "[0:v]scale=1080:740:force_original_aspect_ratio=increase,crop=1080:740[game]"
         else:
             cam_filter = "[0:v]crop=iw*0.38:ih*0.52:iw*0.60:ih*0.04,scale=1080:740:force_original_aspect_ratio=increase,crop=1080:740[cam]"
             game_filter = "[0:v]scale=1080:740:force_original_aspect_ratio=increase,crop=1080:740[game]"
@@ -255,6 +261,9 @@ def _build_base_layout_parts(
     elif mode == "bubble":
         if preset:
             cam_filter = f"[0:v]{preset.facecam.to_ffmpeg_crop()},scale={BUBBLE_SIZE}:{BUBBLE_SIZE}:force_original_aspect_ratio=increase,crop={BUBBLE_SIZE}:{BUBBLE_SIZE},format=rgba[cam_sq]"
+        elif face_crop:
+            fw, fh, fx, fy = face_crop
+            cam_filter = f"[0:v]crop={fw}:{fh}:{fx}:{fy},scale={BUBBLE_SIZE}:{BUBBLE_SIZE}:force_original_aspect_ratio=increase,crop={BUBBLE_SIZE}:{BUBBLE_SIZE},format=rgba[cam_sq]"
         else:
             cam_filter = f"[0:v]crop=iw*0.28:ih*0.42:iw*0.70:ih*0.05,scale={BUBBLE_SIZE}:{BUBBLE_SIZE}:force_original_aspect_ratio=increase,crop={BUBBLE_SIZE}:{BUBBLE_SIZE},format=rgba[cam_sq]"
         parts.extend(
@@ -321,7 +330,11 @@ def render_vertical_clip(
         render_clip_overlay_png(tmpl, header_top=header_top, header_main=header_main, out_png=overlay_png)
         if uses_circle_mask:
             render_circle_mask_png(BUBBLE_SIZE, circle_mask_png)
-        parts, margin_v = _build_base_layout_parts(template_id=template_id, preset=preset)
+        smart_crop = None
+        if preset is None and tmpl.layout_mode in {"split", "cyber", "bubble"}:
+            target_ar = 1.0 if tmpl.layout_mode == "bubble" else (1080 / 740)
+            smart_crop = detect_smart_face_crop(in_path, target_aspect=target_ar)
+        parts, margin_v = _build_base_layout_parts(template_id=template_id, preset=preset, face_crop=smart_crop)
 
         bar_color = _to_ffmpeg_color(tmpl.secondary_hex if tmpl.layout_mode == "podcast" else tmpl.accent_hex)
         # Smooth animated retention progress bar growing from 0 -> 1080px along bottom of the clip
@@ -378,13 +391,5 @@ def render_vertical_clip(
 
 
 def extract_thumbnail(video_path: Path | str, out_jpg: Path | str, at_sec: float = 2.0) -> Path:
-    """Capture a preview JPEG frame from a rendered MP4."""
-    dest = Path(out_jpg)
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    subprocess.run(
-        ["ffmpeg", "-nostdin", "-y", "-ss", str(at_sec), "-i", str(video_path), "-vframes", "1", "-q:v", "3", str(dest)],
-        stdin=subprocess.DEVNULL,
-        capture_output=True,
-        check=True,
-    )
-    return dest
+    """Capture the sharpest, clearest viral cover JPEG frame from a rendered MP4."""
+    return extract_best_thumbnail(video_path, out_jpg, fallback_sec=at_sec)

@@ -24,7 +24,9 @@ from clipforge.publisher.session_manager import (
     PLATFORMS,
     connect_account,
     disconnect_account,
+    get_account_metadata,
     is_platform_connected,
+    verify_platform_session,
 )
 from clipforge.studio.licensing import get_machine_fingerprint, verify_license_key
 from clipforge.studio.pipeline_runner import JobManager, publish_clip_to_platforms
@@ -78,6 +80,7 @@ class JobStartPayload(BaseModel):
     game: str = "Highlights"
     preset_name: str = ""
     auto_upload_first: bool = True
+    trim_silence: bool = False
     selected_plans: list[dict] | None = None
     scan_id: str = ""
 
@@ -161,6 +164,7 @@ def create_app(data_root: Path | str | None = None, start_scheduler: bool = True
                     "machine_id": machine_id,
                     "tier": info["tier"],
                     "customer": info["customer"],
+                    "expires_at": info.get("expires_at", "LIFETIME"),
                     "license_key_masked": f"{saved_key[:14]}...{saved_key[-4:]}",
                     "activated_at": saved.get("activated_at", ""),
                 }
@@ -192,6 +196,7 @@ def create_app(data_root: Path | str | None = None, start_scheduler: bool = True
             "machine_id": machine_id,
             "tier": info["tier"],
             "customer": info["customer"],
+            "expires_at": info.get("expires_at", "LIFETIME"),
             "message": info["reason"],
         }
 
@@ -238,37 +243,102 @@ def create_app(data_root: Path | str | None = None, start_scheduler: bool = True
         return {"ok": ok, "message": message, "provider": payload.provider}
 
     # --- Permanent Social Accounts (YouTube, TikTok, Instagram, Facebook) ---
+    connect_states: dict[str, dict] = {}
+    connect_lock = threading.Lock()
+
+    def _set_connect_state(platform_key: str, state: str, detail: str) -> None:
+        with connect_lock:
+            connect_states[platform_key] = {
+                "platform": platform_key,
+                "state": state,
+                "detail": detail,
+                "updated_at": datetime.now(timezone.utc).strftime("%H:%M:%S UTC"),
+            }
+
     @app.get("/api/accounts")
     def api_accounts():
         settings = storage.load_settings()
         sess_root = Path(settings["sessions_dir"])
         out = []
+        with connect_lock:
+            snap = dict(connect_states)
         for key, meta in PLATFORMS.items():
+            st = snap.get(key, {})
+            auth_meta = get_account_metadata(sess_root, key)
             out.append(
                 {
                     "id": key,
                     "name": meta["name"],
                     "connected": is_platform_connected(sess_root, key),
                     "session_path": str(sess_root / key),
+                    "verified_at": auth_meta.get("verified_at", ""),
+                    "engine": auth_meta.get("engine", ""),
+                    "connect_state": st.get("state", "idle"),
+                    "connect_detail": st.get("detail", ""),
                 }
             )
         return {"accounts": out, "sessions_dir": str(sess_root)}
+
+    @app.get("/api/accounts/connect-status/{platform_key}")
+    def api_connect_status(platform_key: str):
+        if platform_key not in PLATFORMS:
+            raise HTTPException(status_code=400, detail="Unsupported platform")
+        settings = storage.load_settings()
+        sess_root = Path(settings["sessions_dir"])
+        with connect_lock:
+            st = dict(connect_states.get(platform_key, {"state": "idle", "detail": ""}))
+        st["platform"] = platform_key
+        st["connected"] = is_platform_connected(sess_root, platform_key)
+        return st
 
     @app.post("/api/accounts/connect/{platform_key}")
     def api_connect_account(platform_key: str):
         if platform_key not in PLATFORMS:
             raise HTTPException(status_code=400, detail="Unsupported platform")
+        with connect_lock:
+            cur = connect_states.get(platform_key, {}).get("state", "idle")
+            if cur in {"opening_browser", "waiting_for_login", "login_detected"}:
+                return {
+                    "started": False,
+                    "platform": platform_key,
+                    "state": cur,
+                    "message": f"Browser is already open for {PLATFORMS[platform_key]['name']}. Finish signing in and close it.",
+                }
         settings = storage.load_settings()
-        threading.Thread(
-            target=connect_account,
-            args=(settings["sessions_dir"], platform_key, settings.get("browser_channel", "auto"), 240),
-            daemon=True,
-        ).start()
+        _set_connect_state(platform_key, "opening_browser", f"Starting stealth browser for {PLATFORMS[platform_key]['name']}...")
+
+        def _worker():
+            try:
+                connect_account(
+                    settings["sessions_dir"],
+                    platform_key,
+                    settings.get("browser_channel", "auto"),
+                    300,
+                    status_cb=lambda s, d: _set_connect_state(platform_key, s, d),
+                )
+            except Exception as exc:
+                _set_connect_state(platform_key, "error", f"Could not open browser: {exc}")
+
+        threading.Thread(target=_worker, daemon=True).start()
         return {
             "started": True,
             "platform": platform_key,
-            "message": f"Browser opened for {PLATFORMS[platform_key]['name']}. Log in once, then close the browser window — your session stays permanently saved on this PC.",
+            "state": "opening_browser",
+            "message": f"Opening stealth Chrome/Edge for {PLATFORMS[platform_key]['name']}. Sign in once, then close the browser window.",
         }
+
+    @app.post("/api/accounts/verify/{platform_key}")
+    def api_verify_account(platform_key: str):
+        if platform_key not in PLATFORMS:
+            raise HTTPException(status_code=400, detail="Unsupported platform")
+        settings = storage.load_settings()
+        ok, msg = verify_platform_session(
+            settings["sessions_dir"],
+            platform_key,
+            browser_channel=settings.get("browser_channel", "auto"),
+        )
+        _set_connect_state(platform_key, "connected" if ok else "incomplete", msg)
+        return {"ok": ok, "message": msg, "connected": is_platform_connected(settings["sessions_dir"], platform_key)}
 
     @app.post("/api/accounts/disconnect/{platform_key}")
     def api_disconnect_account(platform_key: str):
@@ -276,6 +346,7 @@ def create_app(data_root: Path | str | None = None, start_scheduler: bool = True
             raise HTTPException(status_code=400, detail="Unsupported platform")
         settings = storage.load_settings()
         removed = disconnect_account(settings["sessions_dir"], platform_key)
+        _set_connect_state(platform_key, "idle", "Disconnected.")
         return {"disconnected": True, "removed": removed, "platform": platform_key}
 
     # --- AI Viral Moment Scanner (Review Before Rendering) & Clipping Pipeline ---
@@ -304,6 +375,7 @@ def create_app(data_root: Path | str | None = None, start_scheduler: bool = True
             auto_upload_first=payload.auto_upload_first,
             selected_plans=payload.selected_plans,
             scan_id=payload.scan_id.strip(),
+            trim_silence=payload.trim_silence,
         )
         return {"job_id": job_id}
 

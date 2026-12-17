@@ -16,6 +16,9 @@ venv/
 # Environment & Secrets
 .env
 *.secret
+_private_secret.py
+secret.key
+seller_ledger.json
 cookies.txt
 
 # Browser Sessions & Saved Auth States (CRITICAL - NEVER COMMIT)
