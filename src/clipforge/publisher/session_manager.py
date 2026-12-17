@@ -2,6 +2,7 @@
 
 from datetime import datetime, timezone
 import json
+import os
 from pathlib import Path
 import shutil
 import time
@@ -71,7 +72,11 @@ def has_authenticated_cookies(state_data: dict, platform_key: str) -> bool:
     for ck in cookies:
         name = str(ck.get("name") or "")
         val = str(ck.get("value") or "").strip()
+        domain = str(ck.get("domain") or "").lower()
         if name in auth_names and val:
+            # For YouTube, ensure auth cookie belongs to youtube.com (not half-finished google.com OAuth!)
+            if platform_key == "youtube" and domain and "youtube.com" not in domain:
+                continue
             return True
     return False
 
@@ -137,22 +142,35 @@ def launch_persistent_browser(
     headless: bool = False,
     browser_channel: str = "auto",
 ):
-    """Launch stealth persistent Chromium context preferring real Chrome/Edge to avoid Google/TikTok blocks."""
+    """Launch stealth persistent Chromium context; on Windows silent mode uses off-screen real Chrome to bypass HeadlessChrome blocks."""
+    use_offscreen_real = bool(headless and os.name == "nt")
+    effective_headless = False if use_offscreen_real else bool(headless)
+
     args = [
         "--disable-blink-features=AutomationControlled",
         "--no-first-run",
         "--no-default-browser-check",
         "--disable-infobars",
     ]
-    if headless:
+    if use_offscreen_real:
+        # 100% genuine non-Headless Chrome placed completely off-screen (invisible to user, bypasses YouTube Studio/Meta/TikTok headless blocks!)
+        args.extend(["--window-position=-32000,-32000", "--window-size=1366,900"])
+    elif effective_headless:
         args.append("--window-size=1366,900")
+
     kwargs: dict = {
         "user_data_dir": str(user_data_dir),
-        "headless": headless,
-        "viewport": {"width": 1366, "height": 900} if headless else None,
+        "headless": effective_headless,
+        "viewport": {"width": 1366, "height": 900} if (headless or use_offscreen_real) else None,
         "ignore_default_args": ["--enable-automation"],
         "args": args,
     }
+    if effective_headless:
+        kwargs["user_agent"] = (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) "
+            "Chrome/134.0.0.0 Safari/537.36"
+        )
     channels_to_try: list[str | None]
     if browser_channel in {"chrome", "msedge"}:
         channels_to_try = [browser_channel, "msedge" if browser_channel == "chrome" else "chrome", None]
@@ -230,6 +248,16 @@ def connect_account(
 
             context.on("close", _on_close)
             page = context.pages[0] if context.pages else context.new_page()
+            yt_auth_401 = {"hit": False}
+
+            def _on_resp(resp):
+                if platform_key == "youtube" and "studio.youtube.com/youtubei/v1/" in resp.url:
+                    if resp.status == 401:
+                        yt_auth_401["hit"] = True
+                    elif resp.status == 200:
+                        yt_auth_401["hit"] = False
+
+            page.on("response", _on_resp)
             try:
                 page.goto(info["url"], wait_until="domcontentloaded", timeout=60000)
             except Exception:
@@ -237,22 +265,29 @@ def connect_account(
 
             emit(
                 "waiting_for_login",
-                f"Browser opened for {info['name']}. Complete sign-in, then close the browser window.",
+                f"Browser opened for {info['name']}. Sign in completely and wait for your dashboard to load, then close the browser window.",
             )
 
             if wait_seconds > 0:
                 deadline = time.time() + wait_seconds
                 while not closed_flag["closed"] and time.time() < deadline:
-                    time.sleep(5.0)
+                    time.sleep(4.0)
                     if closed_flag["closed"]:
                         break
                     try:
                         if not context.pages:
                             break
-                        # Lightweight cookie inspection ONLY (no heavy disk storage_state flush while typing!)
                         cur_cookies = context.cookies()
                         last_cookie_count = len(cur_cookies)
-                        if has_authenticated_cookies({"cookies": cur_cookies}, platform_key):
+                        cookies_ok = has_authenticated_cookies({"cookies": cur_cookies}, platform_key)
+
+                        # For YouTube, wait until Studio dashboard actually loaded (NOT mid-Google OAuth!)
+                        page_ready = True
+                        if platform_key == "youtube":
+                            cur_url = (context.pages[0].url or "").lower()
+                            page_ready = ("studio.youtube.com/channel/" in cur_url) and (not yt_auth_401["hit"])
+
+                        if cookies_ok and page_ready:
                             if not logged_in:
                                 logged_in = True
                                 try:
@@ -262,7 +297,7 @@ def connect_account(
                                 _write_auth_meta(root, platform_key, True, engine_name, last_cookie_count)
                                 emit(
                                     "login_detected",
-                                    f"✓ {info['name']} login verified! You can close the browser window now.",
+                                    f"✓ {info['name']} dashboard verified! You can safely close the browser window now.",
                                 )
                     except Exception:
                         if closed_flag["closed"]:
@@ -327,17 +362,30 @@ def verify_platform_session(
             ctx = launch_persistent_browser(p, session_dir, headless=True, browser_channel=browser_channel)
             try:
                 page = ctx.pages[0] if ctx.pages else ctx.new_page()
+                got_401 = {"hit": False}
+
+                def _chk_resp(resp):
+                    if platform_key == "youtube" and "studio.youtube.com/youtubei/v1/" in resp.url and resp.status == 401:
+                        got_401["hit"] = True
+
+                page.on("response", _chk_resp)
                 page.goto(info["verify_url"], wait_until="domcontentloaded", timeout=40000)
-                time.sleep(3)
+                time.sleep(6 if platform_key == "youtube" else 3)
                 final_url = page.url.lower()
                 state_data = ctx.storage_state(path=str(state_file))
                 has_auth = has_authenticated_cookies(state_data, platform_key)
                 hit_login = any(m.lower() in final_url for m in info["login_url_markers"])
-                if has_auth and not hit_login:
+                if has_auth and not hit_login and not got_401["hit"]:
                     _write_auth_meta(root, platform_key, True, engine_name, len(state_data.get("cookies") or []))
                     return True, f"✓ {info['name']} session is live and active ({engine_name})."
                 _write_auth_meta(root, platform_key, False, engine_name, len(state_data.get("cookies") or []))
-                return False, f"{info['name']} session expired (redirected to login). Please click Re-Login."
+                if state_file.exists():
+                    try:
+                        state_file.unlink()
+                    except Exception:
+                        pass
+                reason_hint = "Google returned HTTP 401 (sign-in expired)" if got_401["hit"] else "redirected to login"
+                return False, f"{info['name']} session expired ({reason_hint}). Please click Re-Login and wait for your dashboard to load."
             finally:
                 try:
                     ctx.close()

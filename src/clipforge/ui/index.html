@@ -1553,8 +1553,13 @@ async function loadClips() {
       const info = up[p];
       if (!info) return `<span class="plat-pill">${p.toUpperCase()}: Pending</span>`;
       const ok = info.status === 'uploaded';
-      return `<span class="plat-pill ${ok ? 'ok' : 'fail'}">${p.toUpperCase()}: ${ok ? 'Uploaded ✓' : 'Failed'}</span>`;
+      const tip = (info.message || '').replace(/"/g, '&quot;');
+      return `<span class="plat-pill ${ok ? 'ok' : 'fail'}" title="${tip}">${p.toUpperCase()}: ${ok ? 'Uploaded ✓' : 'Failed'}</span>`;
     }).join('');
+    const failHints = ['youtube', 'tiktok', 'instagram', 'facebook']
+      .filter(p => up[p] && up[p].status !== 'uploaded' && up[p].message)
+      .map(p => `<div style="font-size:11px; color:#F87171;">✗ ${p.toUpperCase()}: ${up[p].message}</div>`)
+      .join('');
     const card = document.createElement('div');
     card.className = 'clip-card';
     card.innerHTML = `
@@ -1567,6 +1572,7 @@ async function loadClips() {
         <div class="clip-title">${c.title || 'Untitled Clip'}</div>
         <div style="font-size:11px; color:#38BDF8; font-weight:700;">AI Engine: ${c.ai_engine_used || 'Gemini / Studio AI'}</div>
         <div class="plat-row">${pills}</div>
+        ${failHints}
         <div class="clip-seo" style="max-height:110px;">
           <div><strong>Hook:</strong> ${c.hook || ''}</div>
           <div style="margin-top:4px; white-space:pre-wrap;"><strong>YouTube SEO:</strong> ${(c.youtube_description || '').slice(0, 320)}${(c.youtube_description || '').length > 320 ? '...' : ''}</div>
