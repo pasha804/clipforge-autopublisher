@@ -9,9 +9,9 @@ from clipforge.editor.preview_gen import generate_all_previews
 
 
 class TestViralTemplates(unittest.TestCase):
-    def test_seven_distinct_viral_templates_exist(self):
+    def test_ten_distinct_viral_templates_exist(self):
         items = list_templates()
-        self.assertEqual(len(items), 7)
+        self.assertEqual(len(items), 10)
         ids = {t.id for t in items}
         expected = {
             "split_stack",
@@ -21,6 +21,9 @@ class TestViralTemplates(unittest.TestCase):
             "breaking_news",
             "cinematic_noir",
             "cyber_gamer",
+            "hormozi_kinetic",
+            "apple_minimal",
+            "midnight_gold",
         }
         self.assertEqual(ids, expected)
 
@@ -28,13 +31,13 @@ class TestViralTemplates(unittest.TestCase):
         t = get_template("podcast_studio")
         self.assertEqual(t.badge, "NEW")
         self.assertTrue(t.accent_hex.startswith("#"))
-        self.assertIn(t.layout_mode, {"split", "card", "bubble", "podcast", "news", "cinematic", "cyber"})
+        self.assertIn(t.layout_mode, {"split", "card", "bubble", "podcast", "news", "cinematic", "cyber", "kinetic", "minimal", "motivation"})
 
-    def test_generate_all_previews_creates_seven_png_files(self):
+    def test_generate_all_previews_creates_ten_png_files(self):
         with tempfile.TemporaryDirectory() as tmp:
             out_dir = Path(tmp)
             paths = generate_all_previews(out_dir)
-            self.assertEqual(len(paths), 7)
+            self.assertEqual(len(paths), 10)
             for p in paths:
                 self.assertTrue(p.exists())
                 self.assertGreater(p.stat().st_size, 1500)

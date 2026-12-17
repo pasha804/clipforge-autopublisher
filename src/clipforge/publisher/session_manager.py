@@ -138,17 +138,20 @@ def launch_persistent_browser(
     browser_channel: str = "auto",
 ):
     """Launch stealth persistent Chromium context preferring real Chrome/Edge to avoid Google/TikTok blocks."""
-    kwargs = {
+    args = [
+        "--disable-blink-features=AutomationControlled",
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--disable-infobars",
+    ]
+    if headless:
+        args.append("--window-size=1366,900")
+    kwargs: dict = {
         "user_data_dir": str(user_data_dir),
         "headless": headless,
-        "viewport": {"width": 1280, "height": 860},
+        "viewport": {"width": 1366, "height": 900} if headless else None,
         "ignore_default_args": ["--enable-automation"],
-        "args": [
-            "--disable-blink-features=AutomationControlled",
-            "--no-first-run",
-            "--no-default-browser-check",
-            "--disable-infobars",
-        ],
+        "args": args,
     }
     channels_to_try: list[str | None]
     if browser_channel in {"chrome", "msedge"}:
@@ -240,14 +243,22 @@ def connect_account(
             if wait_seconds > 0:
                 deadline = time.time() + wait_seconds
                 while not closed_flag["closed"] and time.time() < deadline:
+                    time.sleep(5.0)
+                    if closed_flag["closed"]:
+                        break
                     try:
                         if not context.pages:
                             break
-                        state_data = context.storage_state(path=str(state_file))
-                        last_cookie_count = len(state_data.get("cookies") or [])
-                        if has_authenticated_cookies(state_data, platform_key):
+                        # Lightweight cookie inspection ONLY (no heavy disk storage_state flush while typing!)
+                        cur_cookies = context.cookies()
+                        last_cookie_count = len(cur_cookies)
+                        if has_authenticated_cookies({"cookies": cur_cookies}, platform_key):
                             if not logged_in:
                                 logged_in = True
+                                try:
+                                    context.storage_state(path=str(state_file))
+                                except Exception:
+                                    pass
                                 _write_auth_meta(root, platform_key, True, engine_name, last_cookie_count)
                                 emit(
                                     "login_detected",
@@ -256,7 +267,6 @@ def connect_account(
                     except Exception:
                         if closed_flag["closed"]:
                             break
-                    time.sleep(2.5)
             else:
                 print(f"\nOpening persistent browser for {info['name']}...")
                 print("Log in manually, then return here and press ENTER.")

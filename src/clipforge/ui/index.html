@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>ClipForge Studio v2.1 — AI Clipper &amp; Daily Auto-Poster</title>
+<title>ClipForge Studio v3.1 — AI Clipper, Multi-Key Failover &amp; Auto-Poster</title>
 <style>
   :root {
     --bg: #090C10;
@@ -260,7 +260,41 @@
     text-transform: uppercase;
   }
   .badge-new { background: rgba(16, 185, 129, 0.18); color: #34D399; border: 1px solid rgba(16, 185, 129, 0.45); }
+  .badge-pro { background: rgba(56, 189, 248, 0.18); color: #38BDF8; border: 1px solid rgba(56, 189, 248, 0.45); }
   .badge-classic { background: rgba(245, 158, 11, 0.14); color: #FCD34D; border: 1px solid rgba(245, 158, 11, 0.38); }
+  .profile-bar {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 12px;
+    background: linear-gradient(90deg, rgba(245,158,11,0.08) 0%, rgba(16,185,129,0.06) 100%);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 12px 16px;
+    margin-bottom: 16px;
+  }
+  .wiz-steps { display: flex; gap: 8px; margin: 14px 0 18px; }
+  .wiz-step {
+    flex: 1;
+    text-align: center;
+    font-size: 11.5px;
+    font-weight: 700;
+    padding: 7px 6px;
+    border-radius: 6px;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    color: var(--muted);
+  }
+  .wiz-step.active { border-color: var(--amber); color: var(--amber); background: rgba(245,158,11,0.12); }
+  .wiz-step.done { border-color: rgba(16,185,129,0.5); color: #34D399; background: rgba(16,185,129,0.12); }
+  .key-row {
+    display: grid;
+    grid-template-columns: 130px 1fr 140px auto;
+    gap: 8px;
+    align-items: center;
+    margin-bottom: 8px;
+  }
   .tmpl-tag { font-size: 11.5px; color: var(--muted); margin-top: 3px; line-height: 1.35; }
 
   /* Progress & Logs */
@@ -439,32 +473,118 @@
 </head>
 <body>
 
-<!-- First-Run Commercial Activation & AI Setup Modal -->
+<!-- 4-Step Commercial Guided Onboarding Wizard -->
 <div id="onboarding-modal" class="modal-backdrop">
-  <div class="modal-card">
-    <div style="font-size:11px; color:var(--amber); font-weight:800; letter-spacing:1.2px; text-transform:uppercase;">Commercial Setup Wizard</div>
-    <h2 style="font-size:21px; margin-top:4px;">Welcome to ClipForge Studio v2.1</h2>
-    <p style="font-size:13px; color:var(--muted); margin-top:4px;">Activate your per-PC license key and connect your AI engine (Gemini, Groq, or OpenRouter).</p>
+  <div class="modal-card" style="max-width:680px;">
+    <div style="display:flex; justify-content:space-between; align-items:center;">
+      <div style="font-size:11px; color:var(--amber); font-weight:800; letter-spacing:1.2px; text-transform:uppercase;">Commercial Guided Setup · ClipForge Studio v3.1</div>
+      <button class="btn btn-secondary btn-sm" onclick="closeOnboardingModal()">Skip</button>
+    </div>
+    <h2 style="font-size:21px; margin-top:4px;">Setup Your Automated Clipping Studio</h2>
+    <div class="wiz-steps">
+      <div id="ws-ind-1" class="wiz-step active">1. License</div>
+      <div id="ws-ind-2" class="wiz-step">2. AI Key Vault</div>
+      <div id="ws-ind-3" class="wiz-step">3. Social Accounts</div>
+      <div id="ws-ind-4" class="wiz-step">4. Ready!</div>
+    </div>
 
-    <div style="margin-top:16px; padding:14px; background:var(--bg); border:1px solid var(--border); border-radius:8px;">
-      <label>Your PC Machine-ID (Send this to seller for your personal key)</label>
-      <div style="display:flex; gap:10px; align-items:center;">
-        <span id="modal-machine-id" class="mono-chip">LOADING...</span>
-        <button class="btn btn-secondary btn-sm" onclick="copyMachineId()">Copy Machine-ID</button>
-      </div>
-      <div style="margin-top:12px;">
-        <label>Enter Your License Key (CF2-...)</label>
-        <div style="display:flex; gap:8px;">
-          <input type="text" id="modal-license-key" placeholder="CF2-PRO-BUYER-MACHINE-SIGNATURE">
-          <button class="btn btn-emerald" onclick="activateLicenseFrom('modal')">Activate</button>
+    <!-- Step 1: License -->
+    <div id="wiz-pane-1">
+      <p style="font-size:13px; color:var(--muted); margin-bottom:12px;">Activate your personal PC license key (CF3/CF2) or continue in Trial mode.</p>
+      <div style="padding:14px; background:var(--bg); border:1px solid var(--border); border-radius:8px;">
+        <label>Your PC Machine-ID (Send to seller for your key)</label>
+        <div style="display:flex; gap:10px; align-items:center;">
+          <span id="modal-machine-id" class="mono-chip">LOADING...</span>
+          <button class="btn btn-secondary btn-sm" onclick="copyMachineId()">Copy Machine-ID</button>
         </div>
-        <div id="modal-lic-msg" class="inline-msg"></div>
+        <div style="margin-top:12px;">
+          <label>Enter License Key (CF3-... or CF2-...)</label>
+          <div style="display:flex; gap:8px;">
+            <input type="text" id="modal-license-key" placeholder="CF3-PRO-BUYER-MACHINE-LIFE-SIGNATURE">
+            <button class="btn btn-emerald" onclick="activateLicenseFrom('modal')">Activate</button>
+          </div>
+          <div id="modal-lic-msg" class="inline-msg"></div>
+        </div>
+      </div>
+      <div style="display:flex; justify-content:flex-end; margin-top:16px;">
+        <button class="btn" onclick="goWizStep(2)">Next: Add AI API Keys →</button>
       </div>
     </div>
 
-    <div style="display:flex; justify-content:space-between; align-items:center; margin-top:16px;">
-      <span style="font-size:12px; color:var(--muted);">Step 2: Connect AI &amp; Social Accounts inside the tabs.</span>
-      <button class="btn btn-secondary" onclick="closeOnboardingModal()">Continue to Studio</button>
+    <!-- Step 2: Mandatory 1+ AI Key + Multi-Key Failover -->
+    <div id="wiz-pane-2" style="display:none;">
+      <p style="font-size:13px; color:var(--muted); margin-bottom:10px;">
+        Add at least <strong>1 API key (Mandatory)</strong>. Add extra backup keys (#2, #3...) for OpenRouter, Gemini, or Groq — when Key #1 hits quota, ClipForge auto-switches to Key #2 seamlessly!
+      </p>
+      <div style="padding:14px; background:var(--bg); border:1px solid var(--border); border-radius:8px;">
+        <div id="wiz-keys-list"></div>
+        <div style="display:flex; gap:8px; margin-top:10px;">
+          <button class="btn btn-secondary btn-sm" onclick="addKeyRow('wiz-keys-list')">+ Add Backup Key (#2, #3...)</button>
+          <button class="btn btn-emerald btn-sm" onclick="saveWizardKeys()">Save &amp; Test Keys</button>
+        </div>
+        <div id="wiz-keys-msg" class="inline-msg"></div>
+      </div>
+      <div style="display:flex; justify-content:space-between; margin-top:16px;">
+        <button class="btn btn-secondary" onclick="goWizStep(1)">← Back</button>
+        <button class="btn" onclick="saveWizardKeys(true)">Next: Connect Accounts →</button>
+      </div>
+    </div>
+
+    <!-- Step 3: Flexible Social Accounts Connect -->
+    <div id="wiz-pane-3" style="display:none;">
+      <p style="font-size:13px; color:var(--muted); margin-bottom:10px;">
+        Connect <strong>1, 2, or all 4</strong> accounts below (log in once, stays permanently saved). You can skip any platform you don't use!
+      </p>
+      <div id="wiz-accounts-list" class="grid-2" style="gap:10px;"></div>
+      <div style="display:flex; justify-content:space-between; margin-top:16px;">
+        <button class="btn btn-secondary" onclick="goWizStep(2)">← Back</button>
+        <button class="btn btn-emerald" onclick="goWizStep(4)">Next: Finish Setup →</button>
+      </div>
+    </div>
+
+    <!-- Step 4: Ready -->
+    <div id="wiz-pane-4" style="display:none;">
+      <div style="padding:18px; background:rgba(16,185,129,0.1); border:1px solid rgba(16,185,129,0.4); border-radius:10px; text-align:center;">
+        <div style="font-size:28px;">🚀</div>
+        <h3 style="margin-top:6px;">Your ClipForge Studio Profile Is Ready!</h3>
+        <p style="font-size:13px; color:var(--muted); margin-top:6px;">
+          Paste any YouTube link, choose your niche &amp; template — Clip #1 auto-uploads silently in the background while Clips #2–#6 appear in your Dashboard ready to upload or schedule while you sleep.
+        </p>
+      </div>
+      <div style="display:flex; justify-content:space-between; margin-top:16px;">
+        <button class="btn btn-secondary" onclick="goWizStep(3)">← Back</button>
+        <button class="btn" onclick="finishOnboarding()">Open ClipForge Studio</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- 1-Click Schedule & Sleep Modal for Dashboard Clips -->
+<div id="clip-sched-modal" class="modal-backdrop">
+  <div class="modal-card" style="max-width:480px;">
+    <div style="font-size:11px; color:var(--amber); font-weight:800; letter-spacing:1px; text-transform:uppercase;">Schedule &amp; Sleep Auto-Poster</div>
+    <h3 id="csm-title" style="font-size:17px; margin-top:4px;">Schedule Clip</h3>
+    <div style="margin-top:14px;">
+      <label>Target Connected Platforms</label>
+      <div class="check-group">
+        <label class="check-row"><input type="checkbox" class="csm-plat" value="youtube" checked> YouTube Shorts</label>
+        <label class="check-row"><input type="checkbox" class="csm-plat" value="tiktok" checked> TikTok</label>
+        <label class="check-row"><input type="checkbox" class="csm-plat" value="instagram"> Instagram</label>
+        <label class="check-row"><input type="checkbox" class="csm-plat" value="facebook"> Facebook</label>
+      </div>
+    </div>
+    <div style="margin-top:14px;">
+      <label>Schedule Time</label>
+      <select id="csm-mode" onchange="document.getElementById('csm-dt').disabled=(this.value!=='custom')">
+        <option value="daily_slot">Auto-Assign Next Daily Slot (5 PM / 7 PM)</option>
+        <option value="custom">Pick Exact Date &amp; Time</option>
+      </select>
+      <input type="datetime-local" id="csm-dt" disabled style="margin-top:8px;">
+    </div>
+    <div id="csm-msg" class="inline-msg"></div>
+    <div style="display:flex; justify-content:flex-end; gap:8px; margin-top:16px;">
+      <button class="btn btn-secondary" onclick="closeClipSchedModal()">Cancel</button>
+      <button class="btn btn-emerald" onclick="confirmClipSchedule()">⏰ Confirm Schedule</button>
     </div>
   </div>
 </div>
@@ -472,7 +592,7 @@
 <aside>
   <div>
     <div class="brand">
-      <div class="brand-kicker">ClipForge Studio v2.1</div>
+      <div class="brand-kicker">ClipForge Studio v3.1</div>
       <h1>AI Clipper &amp; Poster</h1>
       <div id="sidebar-lic-pill" class="lic-pill trial" onclick="switchTab('settings', document.querySelectorAll('.nav-btn')[4])">
         <span id="sidebar-lic-text">License: Trial</span>
@@ -504,19 +624,42 @@
     <div class="page-header">
       <div>
         <h2>Create &amp; Auto-Publish Viral Clips</h2>
-        <p>Paste a YouTube stream, podcast, or local MP4 path. AI selects 1–6 peaks, adds timed captions, renders 9:16 templates, and auto-uploads Clip #1.</p>
+        <p>Paste a YouTube stream, podcast, or local MP4. AI picks 1–6 peaks with word-locked captions, auto-uploads Clip #1 silently, and queues the rest.</p>
       </div>
+      <button class="btn btn-secondary btn-sm" onclick="openOnboardingWizard()">⚙ Guided Setup Wizard</button>
+    </div>
+
+    <!-- Creator Profile Summary Strip -->
+    <div id="creator-profile-bar" class="profile-bar">
+      <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+        <span style="font-size:11.5px; font-weight:800; color:var(--muted); text-transform:uppercase;">Profile:</span>
+        <span id="prof-ai-pill" class="plat-pill">AI Vault: Checking...</span>
+        <span id="prof-acc-pills" style="display:inline-flex; gap:6px; flex-wrap:wrap;"></span>
+      </div>
+      <span style="font-size:11.5px; color:#34D399; font-weight:600;">✓ Silent Background Upload Engine Active</span>
     </div>
 
     <div class="panel">
-      <div class="panel-title">Step 1 · Source Video &amp; Clip Count</div>
-      <div class="grid-3">
+      <div class="panel-title">Step 1 · Source Video, Category &amp; Clip Count</div>
+      <div class="grid-4">
         <div style="grid-column: span 2;">
           <label>YouTube Stream / Video / Podcast URL (or Local MP4 Path)</label>
           <input type="text" id="inp-url" placeholder="https://www.youtube.com/live/... or E:\videos\podcast.mp4">
         </div>
         <div>
-          <label>How Many Clips to Generate (1–6)</label>
+          <label>Content Category / Niche (for SEO)</label>
+          <select id="inp-category">
+            <option value="gaming">Gaming / Streams</option>
+            <option value="podcast">Podcast / Interviews</option>
+            <option value="tech">Tech / Coding / AI</option>
+            <option value="finance">Finance / Business</option>
+            <option value="motivation">Motivation / Mindset</option>
+            <option value="news">News / Commentary</option>
+            <option value="comedy">Comedy / Entertainment</option>
+          </select>
+        </div>
+        <div>
+          <label>How Many Clips (1–6)</label>
           <select id="inp-count">
             <option value="1">1 Clip</option>
             <option value="2">2 Clips</option>
@@ -537,9 +680,9 @@
           <input type="text" id="inp-game" value="Highlights">
         </div>
         <div>
-          <label>Facecam Crop Preset (Optional)</label>
+          <label>Facecam Crop Preset (Auto-Guards No-Facecam Gaming)</label>
           <select id="inp-preset">
-            <option value="">Auto Smart Framing</option>
+            <option value="">Auto Smart Face-Lock (Recommended)</option>
             <option value="default_bottom_left">Bottom-Left Facecam</option>
             <option value="top_right_cam">Top-Right Facecam</option>
           </select>
@@ -548,7 +691,7 @@
     </div>
 
     <div class="panel">
-      <div class="panel-title">Step 2 · Choose From 7 Viral 9:16 Templates (With Burned-In Auto-Captions)</div>
+      <div class="panel-title">Step 2 · Choose From 10 Studio-Grade 9:16 Templates (With Voice-Locked Captions)</div>
       <div id="template-grid" class="template-grid"></div>
     </div>
 
@@ -556,7 +699,11 @@
       <div style="display:flex; flex-direction:column; gap:8px;">
         <label class="check-row">
           <input type="checkbox" id="inp-autoupload" checked>
-          <span>Automatically upload Clip #1 to connected YouTube Shorts &amp; TikTok on finish</span>
+          <span>🚀 Auto-upload Clip #1 immediately &amp; silently in background to all connected accounts</span>
+        </label>
+        <label class="check-row">
+          <input type="checkbox" id="inp-autosched-rest">
+          <span>⏰ Auto-schedule remaining clips (#2–#6) into Daily Slots so they post while you sleep</span>
         </label>
         <label class="check-row">
           <input type="checkbox" id="inp-trim-silence">
@@ -738,8 +885,16 @@
           <input type="password" id="set-openrouter-key" placeholder="sk-or-v1-...">
         </div>
       </div>
+      <div style="margin-top:14px; padding:12px; background:var(--bg); border:1px solid var(--border); border-radius:8px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+          <label style="margin:0; color:var(--amber);">Multi-Key Failover Rotation Pool (Auto-switches Key #1 → Key #2 → Key #3 when quota runs out)</label>
+          <button class="btn btn-secondary btn-sm" onclick="addKeyRow('set-keys-pool')">+ Add Backup Key</button>
+        </div>
+        <div id="set-keys-pool"></div>
+      </div>
       <div style="margin-top:12px; display:flex; align-items:center; flex-wrap:wrap; gap:10px;">
         <button class="btn btn-secondary" onclick="testActiveAIKey()">Test Active AI Key</button>
+        <button class="btn btn-emerald btn-sm" onclick="testAllPoolKeys()">Test Entire Key Pool</button>
         <button class="btn btn-secondary" onclick="discoverFreeModels()">Auto-Detect Live Free Models</button>
         <span id="ai-test-msg" style="font-size:13px;"></span>
       </div>
@@ -775,6 +930,14 @@
       </div>
       <div style="margin-top:14px; display:flex; flex-direction:column; gap:10px;">
         <label class="check-row">
+          <input type="checkbox" id="set-silent-uploads" checked>
+          <span>Run all social uploads silently in background (headless — no browser popup windows)</span>
+        </label>
+        <label class="check-row">
+          <input type="checkbox" id="set-exact-sync" checked>
+          <span>Exact word-level voice-sync captions (runs fast local Whisper per clip so captions never lag behind voice)</span>
+        </label>
+        <label class="check-row">
           <input type="checkbox" id="set-roman-urdu" checked>
           <span>Auto-convert Urdu/Hindi captions into Roman Urdu (keeps English speech in English)</span>
         </label>
@@ -808,8 +971,152 @@ function switchTab(id, btn) {
   if (id === 'settings') { loadSettings(); loadLicenseStatus(); }
 }
 
+function openOnboardingWizard() {
+  goWizStep(1);
+  document.getElementById('onboarding-modal').classList.add('open');
+}
+
 function closeOnboardingModal() {
   document.getElementById('onboarding-modal').classList.remove('open');
+}
+
+function goWizStep(step) {
+  for (let i = 1; i <= 4; i++) {
+    const p = document.getElementById('wiz-pane-' + i);
+    const ind = document.getElementById('ws-ind-' + i);
+    if (p) p.style.display = (i === step) ? 'block' : 'none';
+    if (ind) {
+      ind.className = 'wiz-step' + (i === step ? ' active' : (i < step ? ' done' : ''));
+    }
+  }
+  if (step === 2) populateWizardKeys();
+  if (step === 3) renderWizardAccounts();
+}
+
+function addKeyRow(containerId, item = null) {
+  const box = document.getElementById(containerId);
+  if (!box) return;
+  const idx = box.children.length + 1;
+  const row = document.createElement('div');
+  row.className = 'key-row';
+  const prov = (item && item.provider) || 'openrouter';
+  const keyVal = (item && item.api_key) || '';
+  const lbl = (item && item.label) || `Backup Key #${idx}`;
+  row.innerHTML = `
+    <select class="kr-prov">
+      <option value="gemini" ${prov === 'gemini' ? 'selected' : ''}>Gemini</option>
+      <option value="openrouter" ${prov === 'openrouter' ? 'selected' : ''}>OpenRouter</option>
+      <option value="groq" ${prov === 'groq' ? 'selected' : ''}>Groq</option>
+    </select>
+    <input type="password" class="kr-key" value="${keyVal}" placeholder="Paste API key (AIza... / sk-or-... / gsk_...)">
+    <input type="text" class="kr-label" value="${lbl}" placeholder="Label (e.g. Key #2)">
+    <button class="btn btn-danger btn-sm" onclick="this.parentElement.remove()">✕</button>`;
+  box.appendChild(row);
+}
+
+function collectKeyRows(containerId) {
+  const box = document.getElementById(containerId);
+  if (!box) return [];
+  const rows = [];
+  box.querySelectorAll('.key-row').forEach((r, i) => {
+    const api_key = r.querySelector('.kr-key').value.trim();
+    if (!api_key) return;
+    rows.push({
+      provider: r.querySelector('.kr-prov').value,
+      api_key,
+      label: r.querySelector('.kr-label').value.trim() || `Key #${i + 1}`,
+    });
+  });
+  return rows;
+}
+
+async function populateWizardKeys() {
+  const res = await fetch('/api/settings');
+  const s = await res.json();
+  const box = document.getElementById('wiz-keys-list');
+  box.innerHTML = '';
+  const list = Array.isArray(s.ai_keys) && s.ai_keys.length ? s.ai_keys : [];
+  if (list.length) {
+    list.forEach(item => addKeyRow('wiz-keys-list', item));
+  } else {
+    if (s.gemini_api_key) addKeyRow('wiz-keys-list', { provider: 'gemini', api_key: s.gemini_api_key, label: 'Gemini #1' });
+    if (s.openrouter_api_key) addKeyRow('wiz-keys-list', { provider: 'openrouter', api_key: s.openrouter_api_key, label: 'OpenRouter #1' });
+    if (s.groq_api_key) addKeyRow('wiz-keys-list', { provider: 'groq', api_key: s.groq_api_key, label: 'Groq #1' });
+    if (!box.children.length) addKeyRow('wiz-keys-list', { provider: 'openrouter', api_key: '', label: 'Primary Key #1' });
+  }
+}
+
+async function saveWizardKeys(advance = false) {
+  const rows = collectKeyRows('wiz-keys-list');
+  const msg = document.getElementById('wiz-keys-msg');
+  if (!rows.length) {
+    msg.style.color = '#F87171';
+    msg.textContent = '✗ Please add at least 1 API key (Gemini, OpenRouter, or Groq) to continue.';
+    return;
+  }
+  const cur = await (await fetch('/api/settings')).json();
+  cur.ai_keys = rows;
+  cur.ai_provider = rows[0].provider;
+  const g1 = rows.find(r => r.provider === 'gemini');
+  const o1 = rows.find(r => r.provider === 'openrouter');
+  const q1 = rows.find(r => r.provider === 'groq');
+  if (g1) cur.gemini_api_key = g1.api_key;
+  if (o1) cur.openrouter_api_key = o1.api_key;
+  if (q1) cur.groq_api_key = q1.api_key;
+  await fetch('/api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(cur) });
+  msg.style.color = '#34D399';
+  msg.textContent = `✓ Saved ${rows.length} key(s) into auto-failover pool!`;
+  refreshCreatorProfileBar();
+  loadSettings();
+  if (advance) goWizStep(3);
+}
+
+async function renderWizardAccounts() {
+  const res = await fetch('/api/accounts');
+  const data = await res.json();
+  const box = document.getElementById('wiz-accounts-list');
+  box.innerHTML = '';
+  (data.accounts || []).forEach(a => {
+    const card = document.createElement('div');
+    card.className = 'acc-card';
+    card.innerHTML = `
+      <div>
+        <div style="font-size:14px; font-weight:700;">${a.name}</div>
+        <div class="acc-status ${a.connected ? 'on' : 'off'}">${a.connected ? '● Connected ✓' : '○ Optional / Not Connected'}</div>
+      </div>
+      <button class="btn ${a.connected ? 'btn-secondary' : ''} btn-sm" onclick="connectPlatform('${a.id}')">${a.connected ? 'Re-Login' : 'Connect'}</button>`;
+    box.appendChild(card);
+  });
+}
+
+async function finishOnboarding() {
+  const cur = await (await fetch('/api/settings')).json();
+  cur.onboarding_completed = true;
+  await fetch('/api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(cur) });
+  closeOnboardingModal();
+  refreshCreatorProfileBar();
+}
+
+async function refreshCreatorProfileBar() {
+  try {
+    const [kr, ar] = await Promise.all([fetch('/api/ai/keys/status'), fetch('/api/accounts')]);
+    const kd = await kr.json();
+    const ad = await ar.json();
+    const keys = kd.keys || [];
+    const aiPill = document.getElementById('prof-ai-pill');
+    if (aiPill) {
+      aiPill.className = 'plat-pill ' + (keys.length ? 'ok' : 'fail');
+      aiPill.textContent = keys.length
+        ? `AI Pool: ${keys.length} Key(s) · Primary: ${(kd.active_provider || 'gemini').toUpperCase()}`
+        : 'AI Pool: No Key Added Yet';
+    }
+    const accBox = document.getElementById('prof-acc-pills');
+    if (accBox) {
+      accBox.innerHTML = (ad.accounts || []).map(a =>
+        `<span class="plat-pill ${a.connected ? 'ok' : ''}">${a.name.split(' ')[0]}: ${a.connected ? 'Connected ✓' : 'Off'}</span>`
+      ).join('');
+    }
+  } catch (_) {}
 }
 
 function copyMachineId() {
@@ -885,7 +1192,7 @@ async function loadTemplates() {
       document.querySelectorAll('.tmpl-card').forEach(c => c.classList.remove('selected'));
       card.classList.add('selected');
     };
-    const badgeCls = t.badge === 'NEW' ? 'badge-new' : 'badge-classic';
+    const badgeCls = t.badge === 'PRO' ? 'badge-pro' : (t.badge === 'NEW' ? 'badge-new' : 'badge-classic');
     card.style.setProperty('--tmpl-accent', t.accent_hex || '#F59E0B');
     card.title = t.description || t.tagline;
     card.innerHTML = `
@@ -916,10 +1223,18 @@ async function loadSettings() {
   document.getElementById('set-storage-dir').value = s.storage_dir || '';
   document.getElementById('set-browser').value = s.browser_channel || 'auto';
   document.getElementById('set-remote-sel').value = s.remote_selectors_url || '';
+  document.getElementById('set-silent-uploads').checked = (s.silent_background_uploads !== false);
+  document.getElementById('set-exact-sync').checked = (s.exact_voice_sync !== false);
   document.getElementById('set-roman-urdu').checked = (s.roman_urdu_captions !== false);
   document.getElementById('set-startup').checked = Boolean(s.launch_at_startup);
   document.getElementById('dash-storage-hint').textContent = 'Local Storage Folder: ' + (s.storage_dir || '');
   document.getElementById('sched-slots-hint').textContent = 'Active daily slots: ' + (s.daily_slots || ['17:00', '19:00']).join(', ') + ' (edit in Tab 5)';
+  const poolBox = document.getElementById('set-keys-pool');
+  if (poolBox) {
+    poolBox.innerHTML = '';
+    (s.ai_keys || []).forEach(item => addKeyRow('set-keys-pool', item));
+  }
+  refreshCreatorProfileBar();
 }
 
 async function saveSettings() {
@@ -927,6 +1242,7 @@ async function saveSettings() {
   const payload = {
     ai_provider: document.getElementById('set-ai-provider').value,
     ai_model: document.getElementById('set-ai-model').value.trim(),
+    ai_keys: collectKeyRows('set-keys-pool'),
     gemini_api_key: document.getElementById('set-gemini-key').value.trim(),
     groq_api_key: document.getElementById('set-groq-key').value.trim(),
     openrouter_api_key: document.getElementById('set-openrouter-key').value.trim(),
@@ -934,10 +1250,12 @@ async function saveSettings() {
     storage_dir: document.getElementById('set-storage-dir').value.trim(),
     browser_channel: document.getElementById('set-browser').value,
     remote_selectors_url: document.getElementById('set-remote-sel').value.trim(),
+    silent_background_uploads: document.getElementById('set-silent-uploads').checked,
+    exact_voice_sync: document.getElementById('set-exact-sync').checked,
     roman_urdu_captions: document.getElementById('set-roman-urdu').checked,
     launch_at_startup: document.getElementById('set-startup').checked,
     auto_upload_first_clip: true,
-    auto_upload_platforms: ['youtube', 'tiktok'],
+    auto_upload_platforms: ['youtube', 'tiktok', 'instagram', 'facebook'],
     onboarding_completed: true
   };
   await fetch('/api/settings', {
@@ -947,8 +1265,18 @@ async function saveSettings() {
   });
   const msg = document.getElementById('settings-save-msg');
   msg.style.color = '#34D399';
-  msg.textContent = '✓ Settings & Windows startup preference saved!';
+  msg.textContent = '✓ All settings, multi-key pool & upload preferences saved!';
   loadSettings();
+}
+
+async function testAllPoolKeys() {
+  const msg = document.getElementById('ai-test-msg');
+  msg.style.color = 'var(--amber)';
+  msg.textContent = 'Testing every API key in your failover pool...';
+  const res = await fetch('/api/ai/keys/test-all', { method: 'POST' });
+  const data = await res.json();
+  msg.style.color = data.working > 0 ? '#34D399' : '#F87171';
+  msg.textContent = `✓ ${data.working}/${data.total} keys live: ` + (data.results || []).map(r => `[${r.label}: ${r.ok ? 'OK' : 'FAIL'}]`).join(' · ');
 }
 
 async function testActiveAIKey() {
@@ -1106,7 +1434,8 @@ async function scanViralMoments() {
         source_url: url,
         clip_count: parseInt(document.getElementById('inp-count').value, 10),
         streamer: document.getElementById('inp-streamer').value.trim() || 'Creator',
-        game: document.getElementById('inp-game').value.trim() || 'Highlights'
+        game: document.getElementById('inp-game').value.trim() || 'Highlights',
+        category: document.getElementById('inp-category').value
       })
     });
     const data = await res.json();
@@ -1170,8 +1499,10 @@ async function startPipeline(useScannedSelection = false) {
       clip_count: parseInt(document.getElementById('inp-count').value, 10),
       streamer: document.getElementById('inp-streamer').value.trim() || 'Creator',
       game: document.getElementById('inp-game').value.trim() || 'Highlights',
+      category: document.getElementById('inp-category').value,
       preset_name: document.getElementById('inp-preset').value,
       auto_upload_first: document.getElementById('inp-autoupload').checked,
+      auto_schedule_rest: document.getElementById('inp-autosched-rest').checked,
       trim_silence: document.getElementById('inp-trim-silence').checked,
       selected_plans: pickedPlans,
       scan_id: useScannedSelection ? lastScanId : ''
@@ -1234,19 +1565,58 @@ async function loadClips() {
           <span style="font-size:11px; opacity:0.85;">${c.template_name || c.template_id}</span>
         </div>
         <div class="clip-title">${c.title || 'Untitled Clip'}</div>
+        <div style="font-size:11px; color:#38BDF8; font-weight:700;">AI Engine: ${c.ai_engine_used || 'Gemini / Studio AI'}</div>
         <div class="plat-row">${pills}</div>
-        <div class="clip-seo">
+        <div class="clip-seo" style="max-height:110px;">
           <div><strong>Hook:</strong> ${c.hook || ''}</div>
-          <div><strong>TikTok SEO:</strong> ${c.tiktok_caption || ''}</div>
+          <div style="margin-top:4px; white-space:pre-wrap;"><strong>YouTube SEO:</strong> ${(c.youtube_description || '').slice(0, 320)}${(c.youtube_description || '').length > 320 ? '...' : ''}</div>
+          <div style="margin-top:4px;"><strong>TikTok SEO:</strong> ${c.tiktok_caption || ''}</div>
         </div>
         <div style="font-size:11px; color:var(--muted); word-break:break-all;">Saved: ${c.video_path}</div>
-        <div style="display:flex; gap:8px; margin-top:auto;">
-          <button class="btn btn-emerald btn-sm" onclick="manualPublish('${c.id}', ['youtube','tiktok'], this)">Upload YT + TikTok</button>
-          <button class="btn btn-secondary btn-sm" onclick="manualPublish('${c.id}', ['instagram','facebook'], this)">Upload IG + FB</button>
+        <div style="display:flex; gap:6px; flex-wrap:wrap; margin-top:auto;">
+          <button class="btn btn-emerald btn-sm" onclick="manualPublish('${c.id}', ['youtube','tiktok'], this)">🚀 Upload YT + TikTok</button>
+          <button class="btn btn-sm" onclick="openClipSchedModal('${c.id}', '${(c.title || '').replace(/'/g, '')}')">⏰ Schedule</button>
+          <button class="btn btn-secondary btn-sm" onclick="manualPublish('${c.id}', ['instagram','facebook'], this)">IG + FB</button>
         </div>
       </div>`;
     grid.appendChild(card);
   });
+}
+
+let schedTargetClipId = '';
+
+function openClipSchedModal(clipId, title) {
+  schedTargetClipId = clipId;
+  document.getElementById('csm-title').textContent = 'Schedule: ' + (title || clipId);
+  document.getElementById('csm-msg').textContent = '';
+  document.getElementById('clip-sched-modal').classList.add('open');
+}
+
+function closeClipSchedModal() {
+  document.getElementById('clip-sched-modal').classList.remove('open');
+}
+
+async function confirmClipSchedule() {
+  const platforms = Array.from(document.querySelectorAll('.csm-plat:checked')).map(el => el.value);
+  const mode = document.getElementById('csm-mode').value;
+  const dt = document.getElementById('csm-dt').value;
+  const msg = document.getElementById('csm-msg');
+  if (!platforms.length) { msg.style.color = '#F87171'; msg.textContent = 'Select at least 1 platform.'; return; }
+  const res = await fetch(`/api/clips/${schedTargetClipId}/schedule`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ platforms, schedule_mode: mode, scheduled_at: dt })
+  });
+  const data = await res.json();
+  if (res.ok) {
+    msg.style.color = '#34D399';
+    msg.textContent = `✓ Scheduled for ${data.post.scheduled_at.replace('T', ' ')}! Auto-posts silently while you sleep.`;
+    loadSchedule();
+    setTimeout(closeClipSchedModal, 1300);
+  } else {
+    msg.style.color = '#F87171';
+    msg.textContent = '✗ ' + (data.detail || 'Could not schedule clip');
+  }
 }
 
 async function manualPublish(clipId, platforms, btn) {

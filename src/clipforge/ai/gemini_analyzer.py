@@ -4,6 +4,7 @@ import json
 import re
 import httpx
 
+from clipforge.ai.key_pool import get_key_cooldown_remaining, mark_key_exhausted
 from clipforge.discovery.subtitle_peaks import find_peak_moments
 from clipforge.discovery.transcriber import deduplicate_vtt_cues
 from clipforge.publisher.seo_pack import generate_seo_pack
@@ -334,6 +335,7 @@ def _format_clips_list(
     game: str,
     total_duration: float,
     dedup_cues: list[dict] | None = None,
+    category: str = "gaming",
 ) -> list[dict]:
     dur = max(10.0, float(total_duration or 120.0))
     formatted = []
@@ -346,12 +348,25 @@ def _format_clips_list(
         if dedup_cues:
             s, e = _snap_to_sentence_boundaries(s, e, dedup_cues, dur)
         hook = str(item.get("hook", "Wait for the ending!")).strip()
-        fallback_pack = generate_seo_pack(streamer=streamer, game=game, hook=hook)
+        reason = str(item.get("reason", "High-retention viral arc selected by AI")).strip()
+        fallback_pack = generate_seo_pack(streamer=streamer, game=game, hook=hook, category=category, reason=reason)
         raw_score = item.get("viral_score", 92 - idx * 2)
         try:
             viral_score = max(50, min(99, int(float(raw_score))))
         except Exception:
             viral_score = max(75, 94 - idx * 2)
+
+        # Guarantee rich, substantial SEO descriptions (auto-enrich if model returned a weak 1-liner!)
+        yt_desc = str(item.get("youtube_description") or "").strip()
+        if len(yt_desc) < 260:
+            yt_desc = fallback_pack["youtube_description"]
+        tt_cap = str(item.get("tiktok_caption") or "").strip()
+        if len(tt_cap) < 140:
+            tt_cap = fallback_pack["tiktok_caption"]
+        ig_cap = str(item.get("instagram_caption") or "").strip()
+        if len(ig_cap) < 140:
+            ig_cap = fallback_pack["instagram_caption"]
+
         formatted.append(
             {
                 "clip_index": idx,
@@ -364,11 +379,11 @@ def _format_clips_list(
                 "hook": hook,
                 "header_top": f"{streamer.upper()} · {game.upper()}",
                 "header_main": str(item.get("header_main") or hook[:32]).upper(),
-                "reason": str(item.get("reason", "High-retention viral arc selected by AI")),
+                "reason": reason,
                 "youtube_title": str(item.get("youtube_title") or fallback_pack["youtube_title"])[:100],
-                "youtube_description": str(item.get("youtube_description") or fallback_pack["youtube_description"]),
-                "tiktok_caption": str(item.get("tiktok_caption") or fallback_pack["tiktok_caption"]),
-                "instagram_caption": str(item.get("instagram_caption") or fallback_pack["instagram_caption"]),
+                "youtube_description": yt_desc,
+                "tiktok_caption": tt_cap,
+                "instagram_caption": ig_cap,
             }
         )
     formatted.sort(key=lambda c: c.get("viral_score", 0), reverse=True)
@@ -442,11 +457,16 @@ def analyze_transcript_for_clips(
     model: str = "",
     chapters: list[dict] | None = None,
     heatmap: list[dict] | None = None,
+    category: str = "gaming",
+    key_pool: list[dict] | None = None,
 ) -> dict:
-    """Select top N viral clips + SEO metadata via Gemini, Groq, OpenRouter (auto-free), or local fallback."""
-    key = (api_key or "").strip()
-    prov = (provider or "gemini").strip().lower()
-    if not key or not cues:
+    """Select top N viral clips + rich SEO metadata with automatic multi-key rotation & failover."""
+    entries: list[dict] = []
+    if key_pool:
+        entries = [e for e in key_pool if str(e.get("api_key", "")).strip()]
+    if not entries and (api_key or "").strip():
+        entries = [{"provider": (provider or "gemini").strip().lower(), "api_key": api_key.strip(), "label": "Primary Key", "model": model}]
+    if not entries or not cues:
         return _local_fallback_clips(cues, video_title, streamer, game, clip_count, total_duration)
 
     dedup_cues = deduplicate_vtt_cues(cues)
@@ -462,14 +482,18 @@ def analyze_transcript_for_clips(
         extra_signals.append("YouTube Most-Replayed Viewer Peaks:\n" + "\n".join(hm_lines))
     signals_block = ("\n\n" + "\n\n".join(extra_signals)) if extra_signals else ""
 
-    prompt = f"""You are a top 1% viral YouTube Shorts & TikTok retention editor.
-Analyze the FULL timestamped transcript from "{video_title}" (Creator: {streamer}, Topic: {game}, Total Duration: {int(total_duration)}s).{signals_block}
+    prompt = f"""You are a top 1% viral YouTube Shorts & TikTok retention editor and SEO strategist.
+Analyze the FULL timestamped transcript from "{video_title}" (Creator: {streamer}, Topic: {game}, Category: {category}, Total Duration: {int(total_duration)}s).{signals_block}
 
-STRICT CLIPPING RULES:
+STRICT CLIPPING & SEO RULES:
 1. Pick the EXACT TOP {clip_count} highest-retention, most engaging, self-contained moments across the ENTIRE video (each 35 to 55 seconds long).
 2. NEVER start or end in the middle of a sentence or half-explained point! Always start right where a compelling hook, question, bold claim, or key explanation BEGINS, and end right after the payoff/answer/punchline COMPLETES.
 3. Skip boring greetings, intros, pauses, or filler ("hello guys", "welcome back") — jump straight into high-value or high-emotion moments.
 4. Keep "header_main" punchy (3–5 words MAX in English/Roman Urdu).
+5. Write RICH, HIGH-CTR SEO metadata (NOT lazy 1-liners!):
+   - "youtube_description": 550–900 characters. Include: (a) an exciting 2-sentence hook summary referencing what happens in the clip, (b) 3 bullet-point highlights ("• ..."), (c) an engaging question CTA to drive comments, (d) subscribe CTA, and (e) 10–12 targeted niche + #Shorts hashtags.
+   - "tiktok_caption": 220–380 characters. Punchy hook opening + 2-line relatable commentary + comment-bait question + 8–10 viral & niche hashtags (#fyp #viral + topic tags).
+   - "instagram_caption": 220–380 characters. Hook + takeaway + "Send this to a friend" CTA + 8–10 hashtags.
 
 Return STRICT JSON ONLY with this structure:
 {{
@@ -482,9 +506,9 @@ Return STRICT JSON ONLY with this structure:
       "header_main": "3-5 WORD SHORT BANNER",
       "reason": "Why viewers watch this full clip till the end",
       "youtube_title": "Catchy SEO title under 95 chars #Shorts",
-      "youtube_description": "2-line engaging description + 8 hashtags",
-      "tiktok_caption": "Engaging TikTok caption + #fyp #viral + niche hashtags",
-      "instagram_caption": "Reels caption + CTA + hashtags"
+      "youtube_description": "Rich multi-paragraph 600+ char SEO description with bullets, CTA, and 10+ hashtags",
+      "tiktok_caption": "Rich 250+ char TikTok caption with hook, CTA question, and #fyp #viral + niche hashtags",
+      "instagram_caption": "Rich 250+ char Reels caption with hook, share CTA, and hashtags"
     }}
   ]
 }}
@@ -493,69 +517,108 @@ Transcript:
 {transcript_text}
 """
 
-    if prov == "gemini":
-        candidates = [model.strip()] if model.strip() else discover_gemini_models(key)[:5]
-        for m in candidates:
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/{m}:generateContent?key={key}"
-            payload = {
-                "contents": [{"parts": [{"text": prompt}]}],
-                "generationConfig": {"temperature": 0.3, "responseMimeType": "application/json"},
-            }
-            try:
-                resp = httpx.post(url, json=payload, timeout=45.0)
-                if resp.status_code != 200:
-                    continue
-                data = resp.json()
-                text_out = data["candidates"][0]["content"]["parts"][0]["text"]
-                parsed = _extract_json_payload(text_out)
-                raw_clips = parsed.get("clips", []) if isinstance(parsed, dict) else parsed
-                if raw_clips:
-                    formatted = _format_clips_list(raw_clips, clip_count, streamer, game, total_duration, dedup_cues=dedup_cues)
-                    if formatted:
-                        return {"engine": f"gemini:{m}", "clips": formatted}
-            except Exception:
-                continue
+    # Prefer ready keys first; still fall back to cooled-down keys if all keys are in cooldown
+    ready_entries = [e for e in entries if get_key_cooldown_remaining(e["api_key"]) == 0]
+    ordered_attempts = ready_entries + [e for e in entries if e not in ready_entries]
 
-    elif prov in ("groq", "openrouter"):
-        endpoint = (
-            "https://api.groq.com/openai/v1/chat/completions"
-            if prov == "groq"
-            else "https://openrouter.ai/api/v1/chat/completions"
-        )
-        if model.strip():
-            candidates = [model.strip()]
-        elif prov == "openrouter":
-            candidates = discover_openrouter_free_models(key)[:6]
-        else:
-            candidates = discover_groq_models(key)[:4]
+    for entry in ordered_attempts:
+        prov = str(entry.get("provider") or "gemini").strip().lower()
+        key = str(entry.get("api_key") or "").strip()
+        lbl = str(entry.get("label") or prov.title())
+        pinned = str(entry.get("model") or "").strip()
+        if not key:
+            continue
 
-        headers = {
-            "Authorization": f"Bearer {key}",
-            "Content-Type": "application/json",
-        }
-        if prov == "openrouter":
-            headers["HTTP-Referer"] = "https://github.com/pasha804/clipforge-autopublisher"
-            headers["X-Title"] = "ClipForge Studio"
-        for m in candidates:
-            payload = {
-                "model": m,
-                "messages": [{"role": "user", "content": prompt}],
-                "temperature": 0.3,
-            }
-            if prov == "groq":
-                payload["response_format"] = {"type": "json_object"}
-            try:
-                resp = httpx.post(endpoint, headers=headers, json=payload, timeout=45.0)
-                if resp.status_code != 200:
+        if prov == "gemini":
+            candidates = [pinned] if pinned else discover_gemini_models(key)[:4]
+            quota_hit = False
+            for m in candidates:
+                url = f"https://generativelanguage.googleapis.com/v1beta/models/{m}:generateContent?key={key}"
+                payload = {
+                    "contents": [{"parts": [{"text": prompt}]}],
+                    "generationConfig": {"temperature": 0.3, "responseMimeType": "application/json"},
+                }
+                try:
+                    resp = httpx.post(url, json=payload, timeout=50.0)
+                    if resp.status_code in (402, 429):
+                        quota_hit = True
+                        break
+                    if resp.status_code != 200:
+                        continue
+                    data = resp.json()
+                    text_out = data["candidates"][0]["content"]["parts"][0]["text"]
+                    parsed = _extract_json_payload(text_out)
+                    raw_clips = parsed.get("clips", []) if isinstance(parsed, dict) else parsed
+                    if raw_clips:
+                        formatted = _format_clips_list(
+                            raw_clips, clip_count, streamer, game, total_duration, dedup_cues=dedup_cues, category=category
+                        )
+                        if formatted:
+                            return {
+                                "engine": f"gemini:{m} ({lbl})",
+                                "provider": "gemini",
+                                "key_label": lbl,
+                                "clips": formatted,
+                            }
+                except Exception:
                     continue
-                text_out = resp.json()["choices"][0]["message"]["content"]
-                parsed = _extract_json_payload(text_out)
-                raw_clips = parsed.get("clips", []) if isinstance(parsed, dict) else parsed
-                if raw_clips:
-                    formatted = _format_clips_list(raw_clips, clip_count, streamer, game, total_duration, dedup_cues=dedup_cues)
-                    if formatted:
-                        return {"engine": f"{prov}:{m}", "clips": formatted}
-            except Exception:
-                continue
+            if quota_hit:
+                mark_key_exhausted(key)
+
+        elif prov in ("groq", "openrouter"):
+            endpoint = (
+                "https://api.groq.com/openai/v1/chat/completions"
+                if prov == "groq"
+                else "https://openrouter.ai/api/v1/chat/completions"
+            )
+            if pinned:
+                candidates = [pinned]
+            elif prov == "openrouter":
+                candidates = discover_openrouter_free_models(key)[:5]
+            else:
+                candidates = discover_groq_models(key)[:4]
+
+            headers = {
+                "Authorization": f"Bearer {key}",
+                "Content-Type": "application/json",
+            }
+            if prov == "openrouter":
+                headers["HTTP-Referer"] = "https://github.com/pasha804/clipforge-autopublisher"
+                headers["X-Title"] = "ClipForge Studio"
+
+            quota_hit = False
+            for m in candidates:
+                payload = {
+                    "model": m,
+                    "messages": [{"role": "user", "content": prompt}],
+                    "temperature": 0.3,
+                }
+                if prov == "groq":
+                    payload["response_format"] = {"type": "json_object"}
+                try:
+                    resp = httpx.post(endpoint, headers=headers, json=payload, timeout=50.0)
+                    if resp.status_code in (402, 429):
+                        quota_hit = True
+                        break
+                    if resp.status_code != 200:
+                        continue
+                    text_out = resp.json()["choices"][0]["message"]["content"]
+                    parsed = _extract_json_payload(text_out)
+                    raw_clips = parsed.get("clips", []) if isinstance(parsed, dict) else parsed
+                    if raw_clips:
+                        formatted = _format_clips_list(
+                            raw_clips, clip_count, streamer, game, total_duration, dedup_cues=dedup_cues, category=category
+                        )
+                        if formatted:
+                            return {
+                                "engine": f"{prov}:{m} ({lbl})",
+                                "provider": prov,
+                                "key_label": lbl,
+                                "clips": formatted,
+                            }
+                except Exception:
+                    continue
+            if quota_hit:
+                mark_key_exhausted(key)
 
     return _local_fallback_clips(cues, video_title, streamer, game, clip_count, total_duration)

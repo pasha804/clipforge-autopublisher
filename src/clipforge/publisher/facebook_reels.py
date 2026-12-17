@@ -24,7 +24,7 @@ def publish_facebook_post(
     caption: str,
     session_dir: Path | str,
     screenshot_path: Path | str | None = None,
-    headless: bool = False,
+    headless: bool = True,
     browser_channel: str = "auto",
     remote_selectors_url: str = "",
 ) -> bool:

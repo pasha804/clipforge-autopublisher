@@ -19,6 +19,7 @@ class SubtitleCue:
     text: str
     color: str = "yellow"
     fontsize: int = 50
+    word_timings: tuple[tuple[str, float, float], ...] = ()
 
 
 def escape_drawtext(text: str) -> str:
@@ -228,11 +229,25 @@ def _build_base_layout_parts(
     template_id: str,
     preset: FacecamPreset | None = None,
     face_crop: tuple[int, int, int, int] | None = None,
+    no_facecam: bool = False,
 ) -> tuple[list[str], int]:
-    """Build pure borderless 1080x1920 video layout stages (no ugly drawtext headers) + ASS bottom margin."""
+    """Build pure borderless 1080x1920 video layout + locked Medium-Bottom caption margin_v."""
     tmpl = get_template(template_id)
     mode = tmpl.layout_mode
     parts: list[str] = []
+
+    # SMART NO-FACECAM GUARD: pure gameplay/screen recordings without a detected facecam
+    # NEVER show duplicate double videos — auto-switch to Clean Full-Width Gaming Showcase!
+    if no_facecam and mode in {"split", "cyber", "bubble"}:
+        parts.extend(
+            [
+                "[0:v]scale=270:480:force_original_aspect_ratio=increase,crop=270:480,boxblur=10:2,scale=1080:1920,eq=brightness=-0.18:saturation=1.18[bg]",
+                "[0:v]scale=1080:-2:flags=lanczos[mainv]",
+                "[bg][mainv]overlay=0:(H-h)/2[base]",
+            ]
+        )
+        return parts, 365
+
     if mode != "bubble":
         parts.append(
             "[0:v]scale=270:480:force_original_aspect_ratio=increase,crop=270:480,boxblur=10:2,scale=1080:1920,eq=brightness=-0.18:saturation=1.18[bg]"
@@ -257,7 +272,8 @@ def _build_base_layout_parts(
                 "[bg_cam][game]overlay=0:990[base]",
             ]
         )
-        margin_v = 890
+        # Medium-bottom safe zone (never covers center gameplay!)
+        margin_v = 345
     elif mode == "bubble":
         if preset:
             cam_filter = f"[0:v]{preset.facecam.to_ffmpeg_crop()},scale={BUBBLE_SIZE}:{BUBBLE_SIZE}:force_original_aspect_ratio=increase,crop={BUBBLE_SIZE}:{BUBBLE_SIZE},format=rgba[cam_sq]"
@@ -274,16 +290,16 @@ def _build_base_layout_parts(
                 f"[fullv][cam_round]overlay={BUBBLE_X}:{BUBBLE_Y}[base]",
             ]
         )
-        margin_v = 360
+        margin_v = 355
     else:
-        # podcast / card / news / cinematic: full uncropped 16:9 width cleanly centered on blurred 9:16 canvas
+        # Full uncropped 16:9 width cleanly centered on blurred 9:16 ambient backdrop
         parts.extend(
             [
                 "[0:v]scale=1080:-2:flags=lanczos[mainv]",
                 "[bg][mainv]overlay=0:(H-h)/2[base]",
             ]
         )
-        margin_v = 390 if mode != "news" else 340
+        margin_v = 365 if mode != "news" else 340
     return parts, margin_v
 
 
@@ -324,17 +340,32 @@ def render_vertical_clip(
     circle_mask_png = out_path.with_suffix(".circle_mask.png")
     ass_path = out_path.with_suffix(".ass")
     sub_list = list(subtitles or [])
-    uses_circle_mask = tmpl.layout_mode == "bubble"
 
     try:
-        render_clip_overlay_png(tmpl, header_top=header_top, header_main=header_main, out_png=overlay_png)
-        if uses_circle_mask:
-            render_circle_mask_png(BUBBLE_SIZE, circle_mask_png)
         smart_crop = None
+        no_facecam = False
         if preset is None and tmpl.layout_mode in {"split", "cyber", "bubble"}:
             target_ar = 1.0 if tmpl.layout_mode == "bubble" else (1080 / 740)
             smart_crop = detect_smart_face_crop(in_path, target_aspect=target_ar)
-        parts, margin_v = _build_base_layout_parts(template_id=template_id, preset=preset, face_crop=smart_crop)
+            if smart_crop is None:
+                no_facecam = True
+
+        uses_circle_mask = (tmpl.layout_mode == "bubble") and (not no_facecam)
+        render_clip_overlay_png(
+            tmpl,
+            header_top=header_top,
+            header_main=header_main,
+            out_png=overlay_png,
+            no_facecam=no_facecam,
+        )
+        if uses_circle_mask:
+            render_circle_mask_png(BUBBLE_SIZE, circle_mask_png)
+        parts, margin_v = _build_base_layout_parts(
+            template_id=template_id,
+            preset=preset,
+            face_crop=smart_crop,
+            no_facecam=no_facecam,
+        )
 
         bar_color = _to_ffmpeg_color(tmpl.secondary_hex if tmpl.layout_mode == "podcast" else tmpl.accent_hex)
         # Smooth animated retention progress bar growing from 0 -> 1080px along bottom of the clip

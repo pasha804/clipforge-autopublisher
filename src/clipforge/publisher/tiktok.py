@@ -11,7 +11,7 @@ def publish_tiktok(
     caption: str,
     session_dir: Path | str,
     screenshot_path: Path | str | None = None,
-    headless: bool = False,
+    headless: bool = True,
     browser_channel: str = "auto",
 ) -> bool:
     """Upload a 9:16 MP4 to TikTok Studio, verify upload completion, and publish publicly."""

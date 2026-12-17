@@ -18,6 +18,7 @@ from clipforge.ai.gemini_analyzer import (
     verify_ai_api_key,
     verify_gemini_api_key,
 )
+from clipforge.ai.key_pool import build_ordered_key_pool, get_pool_status
 from clipforge.editor.preview_gen import generate_all_previews
 from clipforge.editor.templates import list_templates
 from clipforge.publisher.session_manager import (
@@ -37,12 +38,15 @@ from clipforge.studio.storage import StudioStorage, get_app_base_dir
 class SettingsPayload(BaseModel):
     ai_provider: str = "gemini"
     ai_model: str = ""
+    ai_keys: list[dict] = []
     gemini_api_key: str = ""
     groq_api_key: str = ""
     openrouter_api_key: str = ""
     storage_dir: str = ""
     auto_upload_first_clip: bool = True
-    auto_upload_platforms: list[str] = ["youtube", "tiktok"]
+    auto_upload_platforms: list[str] = ["youtube", "tiktok", "instagram", "facebook"]
+    silent_background_uploads: bool = True
+    exact_voice_sync: bool = True
     daily_slots: list[str] = ["17:00", "19:00"]
     launch_at_startup: bool = False
     remote_selectors_url: str = ""
@@ -70,6 +74,7 @@ class AnalyzePayload(BaseModel):
     clip_count: int = 6
     streamer: str = "Creator"
     game: str = "Highlights"
+    category: str = "gaming"
 
 
 class JobStartPayload(BaseModel):
@@ -78,8 +83,10 @@ class JobStartPayload(BaseModel):
     clip_count: int = 3
     streamer: str = "Creator"
     game: str = "Highlights"
+    category: str = "gaming"
     preset_name: str = ""
     auto_upload_first: bool = True
+    auto_schedule_rest: bool = False
     trim_silence: bool = False
     selected_plans: list[dict] | None = None
     scan_id: str = ""
@@ -87,6 +94,12 @@ class JobStartPayload(BaseModel):
 
 class PublishPayload(BaseModel):
     platforms: list[str] = ["youtube", "tiktok"]
+
+
+class ClipSchedulePayload(BaseModel):
+    platforms: list[str] = ["youtube", "tiktok"]
+    schedule_mode: str = "daily_slot"
+    scheduled_at: str = ""
 
 
 class ScheduleCreatePayload(BaseModel):
@@ -133,7 +146,7 @@ def create_app(data_root: Path | str | None = None, start_scheduler: bool = True
 
     base_dir = get_app_base_dir()
     previews_dir = base_dir / "assets" / "template_previews"
-    if not previews_dir.exists() or len(list(previews_dir.glob("*.png"))) < 7:
+    if not previews_dir.exists() or len(list(previews_dir.glob("*.png"))) < len(list_templates()):
         previews_dir = storage.data_root / "template_previews"
         generate_all_previews(previews_dir)
 
@@ -206,9 +219,24 @@ def create_app(data_root: Path | str | None = None, start_scheduler: bool = True
         items = []
         for t in list_templates():
             d = t.to_dict()
-            d["preview_url"] = f"/previews/{t.id}.png?v=30"
+            d["preview_url"] = f"/previews/{t.id}.png?v=31"
             items.append(d)
         return {"templates": items}
+
+    @app.get("/api/ai/keys/status")
+    def api_ai_keys_status():
+        settings = storage.load_settings()
+        return {"keys": get_pool_status(settings), "active_provider": settings.get("ai_provider", "gemini")}
+
+    @app.post("/api/ai/keys/test-all")
+    def api_ai_keys_test_all():
+        settings = storage.load_settings()
+        pool = build_ordered_key_pool(settings)
+        results = []
+        for idx, item in enumerate(pool, start=1):
+            ok, msg = verify_ai_api_key(item["provider"], item["api_key"], model=item["model"])
+            results.append({"slot": idx, "provider": item["provider"], "label": item["label"], "ok": ok, "message": msg})
+        return {"results": results, "total": len(results), "working": sum(1 for r in results if r["ok"])}
 
     @app.get("/api/ai/providers")
     def api_ai_providers():
@@ -358,6 +386,7 @@ def create_app(data_root: Path | str | None = None, start_scheduler: bool = True
                 clip_count=max(1, min(6, payload.clip_count)),
                 streamer=payload.streamer.strip() or "Creator",
                 game=payload.game.strip() or "Highlights",
+                category=payload.category.strip() or "gaming",
             )
             return result
         except Exception as exc:
@@ -376,6 +405,8 @@ def create_app(data_root: Path | str | None = None, start_scheduler: bool = True
             selected_plans=payload.selected_plans,
             scan_id=payload.scan_id.strip(),
             trim_silence=payload.trim_silence,
+            category=payload.category.strip() or "gaming",
+            auto_schedule_rest=payload.auto_schedule_rest,
         )
         return {"job_id": job_id}
 
@@ -420,6 +451,40 @@ def create_app(data_root: Path | str | None = None, start_scheduler: bool = True
         res = publish_clip_to_platforms(storage, clip_id, payload.platforms)
         updated = storage.get_clip(clip_id)
         return {"results": res, "clip": updated}
+
+    @app.post("/api/clips/{clip_id}/schedule")
+    def api_schedule_clip(clip_id: str, payload: ClipSchedulePayload):
+        clip = storage.get_clip(clip_id)
+        if not clip:
+            raise HTTPException(status_code=404, detail="Clip not found")
+        valid_plats = [p for p in payload.platforms if p in PLATFORMS]
+        if not valid_plats:
+            raise HTTPException(status_code=400, detail="Select at least one platform.")
+        settings = storage.load_settings()
+        existing = storage.list_scheduled_posts()
+        if payload.schedule_mode == "custom" and payload.scheduled_at.strip():
+            scheduled_at = payload.scheduled_at.strip()[:16]
+        else:
+            scheduled_at = assign_next_daily_slot(settings.get("daily_slots", ["17:00", "19:00"]), existing)
+
+        record = {
+            "id": f"sched_{uuid.uuid4().hex[:8]}",
+            "clip_id": clip_id,
+            "media_path": str(Path(clip["video_path"]).resolve()),
+            "media_name": Path(clip["video_path"]).name,
+            "media_type": "video",
+            "caption": clip.get("tiktok_caption") or clip.get("title") or "",
+            "youtube_title": clip.get("youtube_title") or clip.get("title") or "",
+            "youtube_description": clip.get("youtube_description") or "",
+            "platforms": valid_plats,
+            "schedule_mode": payload.schedule_mode,
+            "scheduled_at": scheduled_at,
+            "status": "pending",
+            "results": {},
+            "created_at": datetime.now().strftime("%Y-%m-%d %H:%M"),
+        }
+        saved = storage.upsert_scheduled_post(record)
+        return {"post": saved}
 
     # --- Basic Daily Post Queue & Auto-Scheduler (Facebook, TikTok, Instagram, YouTube) ---
     @app.get("/api/schedule")

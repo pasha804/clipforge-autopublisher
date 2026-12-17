@@ -1,4 +1,4 @@
-"""Transcription, YouTube rolling-VTT deduplication & synchronized reel subtitle generator."""
+"""Transcription, YouTube rolling-VTT deduplication & word-accurate synchronized reel subtitle generator."""
 
 from pathlib import Path
 import re
@@ -50,8 +50,8 @@ def deduplicate_vtt_cues(cues: list[dict]) -> list[dict]:
         prev_norm = norm
         cleaned.append(
             {
-                "start_sec": round(s_sec, 2),
-                "end_sec": round(max(s_sec + 0.5, e_sec), 2),
+                "start_sec": round(s_sec, 3),
+                "end_sec": round(max(s_sec + 0.35, e_sec), 3),
                 "text": raw_text,
             }
         )
@@ -69,42 +69,151 @@ def slice_cues_for_window(cues: list[dict], clip_start_sec: float, clip_end_sec:
         if e_sec <= clip_start_sec or s_sec >= clip_end_sec:
             continue
         rel_start = max(0.0, s_sec - clip_start_sec)
-        rel_end = min(duration, max(rel_start + 0.7, e_sec - clip_start_sec))
-        sliced.append({"rel_start": rel_start, "rel_end": rel_end, "text": cue["text"]})
+        rel_end = min(duration, max(rel_start + 0.4, e_sec - clip_start_sec))
+        sliced.append({"rel_start": round(rel_start, 3), "rel_end": round(rel_end, 3), "text": cue["text"]})
     return sliced
+
+
+def _split_single_line_groups(words: list[str], max_words: int = 3, max_chars: int = 18) -> list[list[int]]:
+    """Group word indices so EVERY cue fits cleanly on ONE steady line (never jumps up/down!)."""
+    groups: list[list[int]] = []
+    cur: list[int] = []
+    cur_len = 0
+    for idx, w in enumerate(words):
+        add_len = len(w) + (1 if cur else 0)
+        if cur and (len(cur) >= max_words or (cur_len + add_len) > max_chars):
+            groups.append(cur)
+            cur = [idx]
+            cur_len = len(w)
+        else:
+            cur.append(idx)
+            cur_len += add_len
+    if cur:
+        groups.append(cur)
+    return groups
 
 
 def chunk_cues_for_reels(
     sliced_cues: list[dict],
     max_words: int = 3,
     color: str = "yellow",
-    fontsize: int = 66,
+    fontsize: int = 64,
     max_cues: int | None = None,
+    max_chars: int = 18,
 ) -> list[SubtitleCue]:
-    """Split EVERY sentence across the entire clip into crisp 3-word pop captions (NO truncation)."""
+    """Split EVERY utterance into tight, single-line, zero-drift voice-locked pop captions."""
     pop_cues: list[SubtitleCue] = []
-    last_end = 0.0
+    items = [c for c in (sliced_cues or []) if str(c.get("text", "")).strip()]
+    prev_end = 0.0
 
-    for item in sliced_cues:
+    for i, item in enumerate(items):
         if max_cues is not None and len(pop_cues) >= max_cues:
             break
-        words = re.sub(r"\s+", " ", item["text"]).strip().split()
+        words = re.sub(r"\s+", " ", str(item["text"])).strip().split()
         if not words:
             continue
-        chunks = [" ".join(words[i : i + max_words]) for i in range(0, len(words), max_words)]
-        start = max(last_end, float(item["rel_start"]))
-        end = max(start + 0.45 * len(chunks), float(item["rel_end"]))
-        step = (end - start) / len(chunks)
-        for idx, chunk in enumerate(chunks):
+
+        raw_start = max(0.0, float(item.get("rel_start", item.get("start_sec", 0.0))))
+        raw_end = float(item.get("rel_end", item.get("end_sec", raw_start + 1.0)))
+
+        # CRITICAL ZERO-DRIFT GUARD: never let a cue overrun into the next utterance!
+        next_start = None
+        if i + 1 < len(items):
+            next_start = float(items[i + 1].get("rel_start", items[i + 1].get("start_sec", raw_end)))
+
+        # Clamp start cleanly without cumulative drift (trim previous cue end instead of delaying current cue!)
+        start = raw_start
+        if pop_cues and start < prev_end:
+            prev_c = pop_cues[-1]
+            trimmed_prev_end = max(prev_c.start + 0.12, round(start - 0.01, 3))
+            pop_cues[-1] = SubtitleCue(
+                start=prev_c.start,
+                end=trimmed_prev_end,
+                text=prev_c.text,
+                color=prev_c.color,
+                fontsize=prev_c.fontsize,
+                word_timings=prev_c.word_timings,
+            )
+            start = max(trimmed_prev_end, start)
+
+        end = max(start + 0.25, raw_end)
+        if next_start is not None and next_start > start + 0.2:
+            end = min(end, next_start - 0.01)
+
+        # Check if exact per-word Whisper timestamps exist and align with word count
+        raw_word_objs = item.get("words") or []
+        exact_word_times: list[tuple[float, float]] | None = None
+        if len(raw_word_objs) == len(words) and len(words) > 0:
+            exact_word_times = [
+                (
+                    max(0.0, float(w.get("start", start))),
+                    max(float(w.get("start", start)) + 0.08, float(w.get("end", end))),
+                )
+                for w in raw_word_objs
+            ]
+
+        groups = _split_single_line_groups(words, max_words=max_words, max_chars=max_chars)
+        total_chars = max(1, sum(len(words[idx]) for g in groups for idx in g))
+        cursor = start
+
+        for g_idx, g in enumerate(groups):
             if max_cues is not None and len(pop_cues) >= max_cues:
                 break
-            c_start = round(start + idx * step, 2)
-            c_end = round(min(end, c_start + max(0.35, step)), 2)
-            if c_end <= c_start:
-                c_end = round(c_start + 0.45, 2)
-            display_txt = chunk.upper() if chunk.isascii() else chunk
-            pop_cues.append(SubtitleCue(start=c_start, end=c_end, text=display_txt, color=color, fontsize=fontsize))
-            last_end = c_end
+            chunk_words = [words[idx] for idx in g]
+            chunk_txt = " ".join(chunk_words)
+            display_txt = chunk_txt.upper() if chunk_txt.isascii() else chunk_txt
+            disp_words = display_txt.split()
+
+            if exact_word_times is not None:
+                c_start = round(exact_word_times[g[0]][0], 3)
+                c_end = round(exact_word_times[g[-1]][1], 3)
+                if g_idx + 1 < len(groups):
+                    nxt_w_s = exact_word_times[groups[g_idx + 1][0]][0]
+                    if nxt_w_s > c_start + 0.1:
+                        c_end = round(min(c_end, nxt_w_s - 0.01), 3)
+                if c_end <= c_start + 0.08:
+                    c_end = round(c_start + 0.22, 3)
+                w_timings = tuple(
+                    (
+                        disp_words[k],
+                        round(exact_word_times[g[k]][0], 3),
+                        round(exact_word_times[g[k]][1], 3),
+                    )
+                    for k in range(min(len(disp_words), len(g)))
+                )
+            else:
+                # Character-weighted proportional timing (much tighter to real speech speed than equal split!)
+                g_chars = sum(len(w) for w in chunk_words)
+                frac = g_chars / total_chars
+                g_dur = max(0.18, (end - start) * frac)
+                c_start = round(cursor, 3)
+                c_end = round(end if g_idx == len(groups) - 1 else min(end, cursor + g_dur), 3)
+                if c_end <= c_start + 0.08:
+                    c_end = round(c_start + 0.22, 3)
+                cursor = c_end
+                # Character-weighted word timings inside this chunk
+                w_sum = max(1, sum(len(w) for w in disp_words))
+                w_cur = c_start
+                wt_list = []
+                for k, dw in enumerate(disp_words):
+                    w_dur = (c_end - c_start) * (len(dw) / w_sum)
+                    w_end = c_end if k == len(disp_words) - 1 else round(w_cur + w_dur, 3)
+                    wt_list.append((dw, round(w_cur, 3), max(round(w_cur + 0.05, 3), w_end)))
+                    w_cur = w_end
+                w_timings = tuple(wt_list)
+
+            pop_cues.append(
+                SubtitleCue(
+                    start=c_start,
+                    end=c_end,
+                    text=display_txt,
+                    color=color,
+                    fontsize=fontsize,
+                    word_timings=w_timings,
+                )
+            )
+            prev_end = c_end
+
     return pop_cues
 
 
@@ -115,6 +224,7 @@ def _hex_to_ass_bgr(hex_or_name: str) -> str:
         "red": "#EF4444",
         "cyan": "#22D3EE",
         "gold": "#FBBF24",
+        "lime": "#A3E635",
     }
     h = named.get(hex_or_name.strip().lower(), hex_or_name.strip()).lstrip("#")
     if len(h) != 6:
@@ -135,11 +245,11 @@ def write_ass_file(
     cues: list[SubtitleCue],
     output_ass: Path | str,
     highlight_color: str = "#FACC15",
-    margin_v: int = 410,
+    margin_v: int = 365,
     font_name: str = "Segoe UI Black",
-    font_size: int = 68,
+    font_size: int = 64,
 ) -> Path:
-    """Write a styled 1080x1920 .ass subtitle file with OpusClip/Hormozi active-word color pop."""
+    """Write a rock-steady single-line 1080x1920 .ass subtitle file with exact word-synced pop highlight."""
     dest = Path(output_ass)
     dest.parent.mkdir(parents=True, exist_ok=True)
     hl_bgr = _hex_to_ass_bgr(highlight_color)
@@ -153,7 +263,7 @@ ScaledBorderAndShadow: yes
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Viral,{font_name},{font_size},&H00FFFFFF,{hl_bgr},&H00000000,&H90000000,-1,0,0,0,100,100,1,0,1,7,4,2,65,65,{margin_v},1
+Style: Viral,{font_name},{font_size},&H00FFFFFF,{hl_bgr},&H00000000,&H90000000,-1,0,0,0,100,100,1,0,1,7,4,2,55,55,{margin_v},1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -164,32 +274,53 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         words = raw_txt.split()
         if not words:
             continue
-        dur = max(0.35, float(c.end) - float(c.start))
         if len(words) == 1:
             events.append(
                 f"Dialogue: 0,{_fmt_ass_ts(c.start)},{_fmt_ass_ts(c.end)},Viral,,0,0,0,,{{\\c{hl_bgr}&}}{words[0]}"
             )
             continue
 
-        # Word-by-word active pop highlight across the exact cue duration!
-        step = dur / len(words)
-        for w_idx in range(len(words)):
-            ws = c.start + w_idx * step
-            we = c.end if (w_idx == len(words) - 1) else (ws + step)
-            parts = []
-            for j, w in enumerate(words):
-                if j == w_idx:
-                    parts.append(f"{{\\c{hl_bgr}&\\fscx108\\fscy108}}{w}{{\\fscx100\\fscy100\\c&H00FFFFFF&}}")
+        # Use exact word-level Whisper timestamps when available for millisecond voice lock!
+        wt = getattr(c, "word_timings", ()) or ()
+        if len(wt) == len(words):
+            for w_idx in range(len(words)):
+                ws = float(wt[w_idx][1])
+                if w_idx + 1 < len(words):
+                    we = max(ws + 0.05, float(wt[w_idx + 1][1]))
                 else:
-                    parts.append(w)
-            events.append(f"Dialogue: 0,{_fmt_ass_ts(ws)},{_fmt_ass_ts(we)},Viral,,0,0,0,,{' '.join(parts)}")
+                    we = max(ws + 0.08, float(c.end))
+                parts = []
+                for j, w in enumerate(words):
+                    if j == w_idx:
+                        parts.append(f"{{\\c{hl_bgr}&\\fscx108\\fscy108}}{w}{{\\fscx100\\fscy100\\c&H00FFFFFF&}}")
+                    else:
+                        parts.append(w)
+                events.append(f"Dialogue: 0,{_fmt_ass_ts(ws)},{_fmt_ass_ts(we)},Viral,,0,0,0,,{' '.join(parts)}")
+        else:
+            dur = max(0.25, float(c.end) - float(c.start))
+            step = dur / len(words)
+            for w_idx in range(len(words)):
+                ws = c.start + w_idx * step
+                we = c.end if (w_idx == len(words) - 1) else (ws + step)
+                parts = []
+                for j, w in enumerate(words):
+                    if j == w_idx:
+                        parts.append(f"{{\\c{hl_bgr}&\\fscx108\\fscy108}}{w}{{\\fscx100\\fscy100\\c&H00FFFFFF&}}")
+                    else:
+                        parts.append(w)
+                events.append(f"Dialogue: 0,{_fmt_ass_ts(ws)},{_fmt_ass_ts(we)},Viral,,0,0,0,,{' '.join(parts)}")
 
     dest.write_text(header + "\n".join(events) + "\n", encoding="utf-8")
     return dest
 
 
-def transcribe_video_local(video_path: Path | str, model_size: str = "tiny", download_root: Path | None = None) -> list[dict]:
-    """Transcribe a video or audio clip offline using faster-whisper (100% free, zero API cost)."""
+def transcribe_video_local(
+    video_path: Path | str,
+    model_size: str = "tiny",
+    download_root: Path | None = None,
+    word_timestamps: bool = True,
+) -> list[dict]:
+    """Transcribe a cut clip offline via faster-whisper with millisecond word_timestamps for 100% voice sync."""
     vid = Path(video_path)
     wav_path = vid.with_suffix(".tmp16k.wav")
     try:
@@ -206,22 +337,41 @@ def transcribe_video_local(video_path: Path | str, model_size: str = "tiny", dow
             download_root.mkdir(parents=True, exist_ok=True)
             kwargs["download_root"] = str(download_root)
         model = WhisperModel(model_size, **kwargs)
-        segments, _ = model.transcribe(str(wav_path), beam_size=1)
+        segments, _ = model.transcribe(
+            str(wav_path),
+            beam_size=1,
+            word_timestamps=word_timestamps,
+            vad_filter=True,
+        )
         out = []
         for seg in segments:
             text = (seg.text or "").strip()
-            if text:
-                out.append(
-                    {
-                        "start": _fmt_srt_ts(float(seg.start)).replace(",", "."),
-                        "end": _fmt_srt_ts(float(seg.end)).replace(",", "."),
-                        "rel_start": float(seg.start),
-                        "rel_end": float(seg.end),
-                        "start_sec": float(seg.start),
-                        "end_sec": float(seg.end),
-                        "text": text,
-                    }
-                )
+            if not text:
+                continue
+            words_list = []
+            if word_timestamps and getattr(seg, "words", None):
+                for w in seg.words:
+                    wt = (w.word or "").strip()
+                    if wt:
+                        words_list.append(
+                            {
+                                "word": wt,
+                                "start": round(float(w.start), 3),
+                                "end": round(float(w.end), 3),
+                            }
+                        )
+            out.append(
+                {
+                    "start": _fmt_srt_ts(float(seg.start)).replace(",", "."),
+                    "end": _fmt_srt_ts(float(seg.end)).replace(",", "."),
+                    "rel_start": round(float(seg.start), 3),
+                    "rel_end": round(float(seg.end), 3),
+                    "start_sec": round(float(seg.start), 3),
+                    "end_sec": round(float(seg.end), 3),
+                    "text": text,
+                    "words": words_list,
+                }
+            )
         return out
     finally:
         if wav_path.exists():

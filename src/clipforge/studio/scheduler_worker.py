@@ -94,6 +94,7 @@ class SchedulerWorker:
         sess_root = Path(settings["sessions_dir"])
         browser_ch = settings.get("browser_channel", "auto")
         remote_sel = settings.get("remote_selectors_url", "")
+        run_headless = bool(settings.get("silent_background_uploads", True))
         media_path = Path(post["media_path"])
         caption = post.get("caption", "")
 
@@ -116,6 +117,7 @@ class SchedulerWorker:
                         caption,
                         sess,
                         screenshot_path=shot,
+                        headless=run_headless,
                         browser_channel=browser_ch,
                         remote_selectors_url=remote_sel,
                     )
@@ -125,6 +127,7 @@ class SchedulerWorker:
                         caption,
                         sess,
                         screenshot_path=shot,
+                        headless=run_headless,
                         browser_channel=browser_ch,
                     )
                 elif plat == "instagram":
@@ -133,16 +136,19 @@ class SchedulerWorker:
                         caption,
                         sess,
                         screenshot_path=shot,
+                        headless=run_headless,
                         browser_channel=browser_ch,
                     )
                 elif plat == "youtube":
-                    title = caption.splitlines()[0][:95] if caption.strip() else "Daily Short #Shorts"
+                    yt_title = (post.get("youtube_title") or (caption.splitlines()[0] if caption.strip() else "Daily Short #Shorts"))[:95]
+                    yt_desc = post.get("youtube_description") or caption
                     ok = publish_youtube_short(
                         media_path,
-                        title,
-                        caption,
+                        yt_title,
+                        yt_desc,
                         sess,
                         screenshot_path=shot,
+                        headless=run_headless,
                         browser_channel=browser_ch,
                     )
                 any_ok = any_ok or bool(ok)

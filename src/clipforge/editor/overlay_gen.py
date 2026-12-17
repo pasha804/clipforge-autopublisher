@@ -335,14 +335,16 @@ def render_clip_overlay_png(
     out_png: Path | str,
     width: int = 1080,
     height: int = 1920,
+    no_facecam: bool = False,
 ) -> Path:
-    """Create a next-level, commercial-grade 1080x1920 RGBA studio overlay PNG for all 7 templates."""
+    """Create a next-level, commercial-grade 1080x1920 RGBA studio overlay PNG for all 10 templates."""
     accent = _hex_to_rgb(tmpl.accent_hex)
     secondary = _hex_to_rgb(tmpl.secondary_hex)
     canvas = Image.new("RGBA", (width, height), (0, 0, 0, 0))
 
     mode = tmpl.layout_mode
-    _draw_soft_stage_backdrop(canvas, accent=accent, secondary=secondary, mode=mode)
+    backdrop_mode = "podcast" if (no_facecam and mode in {"split", "cyber", "bubble"}) else mode
+    _draw_soft_stage_backdrop(canvas, accent=accent, secondary=secondary, mode=backdrop_mode)
 
     d = ImageDraw.Draw(canvas, "RGBA")
     cx = width // 2
@@ -462,53 +464,96 @@ def render_clip_overlay_png(
             d.rounded_rectangle([wx, wave_y - amp, wx + 9, wave_y + amp], radius=5, fill=(*col, 220))
 
     elif mode == "cyber":
-        # Pro Esports Broadcast HUD (Valorant VCT / Cyberpunk Split)
+        # Pro Esports Broadcast HUD (Valorant VCT / Cyberpunk Split OR Clean Full-Width Gaming if no facecam)
         f_mono = _load_display_font(22, "mono")
         hud_lbl = f"PRO PLAY // 240FPS  •  {creator_raw[:14]}"
         tw = int(d.textlength(hud_lbl, font=f_mono)) + 64
-        d.rounded_rectangle([cx - tw // 2, 46, cx + tw // 2, 92], radius=12, fill=(8, 14, 30, 235), outline=(*accent, 230), width=2)
-        d.text((cx, 69), hud_lbl, fill=(*secondary, 255), font=f_mono, anchor="mm")
+        top_y = 148 if no_facecam else 46
+        d.rounded_rectangle([cx - tw // 2, top_y, cx + tw // 2, top_y + 46], radius=12, fill=(8, 14, 30, 235), outline=(*accent, 230), width=2)
+        d.text((cx, top_y + 23), hud_lbl, fill=(*secondary, 255), font=f_mono, anchor="mm")
 
         _draw_headline_with_highlight(
-            canvas, main_text, y_start=152, accent=accent, highlight_fg=(6, 10, 20), font_style="black", font_size=56, max_chars_per_line=22
+            canvas, main_text, y_start=(286 if no_facecam else 152), accent=accent, highlight_fg=(6, 10, 20), font_style="black", font_size=(68 if no_facecam else 56), max_chars_per_line=(18 if no_facecam else 22)
         )
-        # Luminous cyan-to-magenta split divider seam + subtle esports corner ticks
-        _draw_luminous_seam(canvas, y=990, left_color=accent, right_color=secondary, thickness=4)
-        d = ImageDraw.Draw(canvas, "RGBA")
-        # Subtle esports top/bottom viewfinder corner brackets (non-boxy!)
-        for bx, by, dx, dy in [(28, 272, 28, 28), (width - 28, 272, -28, 28), (28, 1708, 28, -28), (width - 28, 1708, -28, -28)]:
-            d.line([(bx, by), (bx + dx, by)], fill=(*accent, 210), width=4)
-            d.line([(bx, by), (bx, by + dy)], fill=(*secondary, 210), width=4)
+        if not no_facecam:
+            _draw_luminous_seam(canvas, y=990, left_color=accent, right_color=secondary, thickness=4)
+            d = ImageDraw.Draw(canvas, "RGBA")
+            for bx, by, dx, dy in [(28, 272, 28, 28), (width - 28, 272, -28, 28), (28, 1708, 28, -28), (width - 28, 1708, -28, -28)]:
+                d.line([(bx, by), (bx + dx, by)], fill=(*accent, 210), width=4)
+                d.line([(bx, by), (bx, by + dy)], fill=(*secondary, 210), width=4)
 
     elif mode == "bubble":
-        # Full-Screen Action + Floating Circular Neon Face Bubble
+        # Full-Screen Action + Floating Circular Neon Face Bubble (auto-skips bubble ring if no facecam!)
         f_pill = _load_display_font(23, "black")
         tw = int(d.textlength(tag_text, font=f_pill)) + 74
         px0, px1 = cx - tw // 2, cx + tw // 2
-        d.rounded_rectangle([px0, 74, px1, 124], radius=25, fill=(10, 16, 30, 225), outline=(*accent, 225), width=2)
-        d.ellipse([px0 + 20, 91, px0 + 36, 107], fill=(*accent, 255))
-        d.text((cx + 10, 99), tag_text, fill=(248, 250, 252, 255), font=f_pill, anchor="mm")
+        pill_y = 148 if no_facecam else 74
+        d.rounded_rectangle([px0, pill_y, px1, pill_y + 50], radius=25, fill=(10, 16, 30, 225), outline=(*accent, 225), width=2)
+        d.ellipse([px0 + 20, pill_y + 17, px0 + 36, pill_y + 33], fill=(*accent, 255))
+        d.text((cx + 10, pill_y + 25), tag_text, fill=(248, 250, 252, 255), font=f_pill, anchor="mm")
 
         _draw_headline_with_highlight(
-            canvas, main_text, y_start=196, accent=accent, highlight_fg=(6, 12, 20), font_style="black", font_size=62, max_chars_per_line=19
+            canvas, main_text, y_start=(292 if no_facecam else 196), accent=accent, highlight_fg=(6, 12, 20), font_style="black", font_size=64, max_chars_per_line=19
         )
-        _draw_neon_bubble_ring(canvas, accent=accent, secondary=secondary)
+        if not no_facecam:
+            _draw_neon_bubble_ring(canvas, accent=accent, secondary=secondary)
+
+    elif mode == "kinetic":
+        # Kinetic Bold Impact (Hormozi / Electric Lime Viral Coaching Style — zero emoji tofu!)
+        f_tag = _load_display_font(24, "black")
+        lbl = f"{tmpl.header_label}  •  {creator_raw[:16]}"
+        tw = int(d.textlength(lbl, font=f_tag)) + 84
+        px0, px1 = cx - tw // 2, cx + tw // 2
+        d.rounded_rectangle([px0, 146, px1, 198], radius=14, fill=(*accent, 255))
+        d.ellipse([px0 + 20, 165, px0 + 34, 179], fill=(9, 12, 10, 255))
+        d.text((cx + 10, 172), lbl, fill=(9, 12, 10, 255), font=f_tag, anchor="mm")
+        _draw_headline_with_highlight(
+            canvas, main_text, y_start=304, accent=accent, highlight_fg=(9, 12, 10), font_style="black", font_size=74, max_chars_per_line=16
+        )
+
+    elif mode == "minimal":
+        # Clean Creator Glass (Apple / Ali Abdaal / MKBHD Tech Editorial)
+        glass_x0, glass_x1 = 92, width - 92
+        d.rounded_rectangle([glass_x0, 146, glass_x1, 444], radius=30, fill=(20, 26, 36, 195), outline=(255, 255, 255, 58), width=2)
+        f_k = _load_display_font(22, "bold")
+        d.ellipse([glass_x0 + 34, 184, glass_x0 + 48, 198], fill=(*accent, 255))
+        d.text((glass_x0 + 62, 191), tag_text[:30], fill=(*accent, 255), font=f_k, anchor="lm")
+        d.text((glass_x1 - 34, 191), "HD · 60FPS", fill=(148, 163, 184, 210), font=_load_display_font(20, "mono"), anchor="rm")
+        f_ed = _load_display_font(58, "black")
+        wrapped = textwrap.wrap(main_text, width=19)[:2]
+        for idx, line in enumerate(wrapped):
+            d.text((glass_x0 + 36, 274 + idx * 78), line, fill=(248, 250, 252, 255), font=f_ed, anchor="lm")
+
+    elif mode == "motivation":
+        # Midnight Gold Luxe (Obsidian & Amber Motivation / Storytelling)
+        f_kicker = _load_display_font(23, "bold")
+        spaced = "   ".join(list(tmpl.header_label))
+        d.text((cx, 164), spaced, fill=(*accent, 245), font=f_kicker, anchor="mm")
+        d.line([(210, 200), (width - 210, 200)], fill=(*accent, 175), width=2)
+        _draw_headline_with_highlight(
+            canvas, main_text, y_start=304, accent=accent, highlight_fg=(10, 10, 12), font_style="serif", font_size=68, max_chars_per_line=17
+        )
+        d = ImageDraw.Draw(canvas, "RGBA")
+        # Warm golden vertical quote accent markers below video
+        d.line([(cx - 110, 1320), (cx + 110, 1320)], fill=(*accent, 160), width=2)
+        d.ellipse([cx - 5, 1315, cx + 5, 1325], fill=(*secondary, 255))
 
     else:
-        # split_stack: OpusClip / Viral Streamer Split Pro
+        # split_stack: OpusClip / Viral Streamer Split Pro (auto-clean if no facecam!)
         f_pill = _load_display_font(22, "black")
         live_txt = f"LIVE  •  {tag_text[:24]}"
         tw = int(d.textlength(live_txt, font=f_pill)) + 80
         px0, px1 = cx - tw // 2, cx + tw // 2
-        d.rounded_rectangle([px0, 44, px1, 90], radius=23, fill=(14, 18, 28, 235), outline=(*accent, 230), width=2)
-        d.ellipse([px0 + 20, 60, px0 + 34, 74], fill=(239, 68, 68, 255))
-        d.text((cx + 10, 67), live_txt, fill=(248, 250, 252, 255), font=f_pill, anchor="mm")
+        pill_y = 148 if no_facecam else 44
+        d.rounded_rectangle([px0, pill_y, px1, pill_y + 46], radius=23, fill=(14, 18, 28, 235), outline=(*accent, 230), width=2)
+        d.ellipse([px0 + 20, pill_y + 16, px0 + 34, pill_y + 30], fill=(239, 68, 68, 255))
+        d.text((cx + 10, pill_y + 23), live_txt, fill=(248, 250, 252, 255), font=f_pill, anchor="mm")
 
         _draw_headline_with_highlight(
-            canvas, main_text, y_start=152, accent=accent, highlight_fg=(10, 12, 16), font_style="black", font_size=56, max_chars_per_line=22
+            canvas, main_text, y_start=(286 if no_facecam else 152), accent=accent, highlight_fg=(10, 12, 16), font_style="black", font_size=(68 if no_facecam else 56), max_chars_per_line=(18 if no_facecam else 22)
         )
-        # Luminous electric-amber divider seam cleanly separating top facecam & bottom gameplay
-        _draw_luminous_seam(canvas, y=990, left_color=accent, right_color=(245, 158, 11), thickness=4)
+        if not no_facecam:
+            _draw_luminous_seam(canvas, y=990, left_color=accent, right_color=(245, 158, 11), thickness=4)
 
     # Subtle bottom creator signature glass pill (clean translucent glass, zero heavy box)
     if mode != "cinematic":

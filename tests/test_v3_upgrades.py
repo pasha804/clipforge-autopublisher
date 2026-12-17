@@ -8,11 +8,16 @@ import unittest
 from pathlib import Path
 from fastapi.testclient import TestClient
 
+from clipforge.ai.gemini_analyzer import analyze_transcript_for_clips
+from clipforge.ai.key_pool import build_ordered_key_pool, clear_key_cooldown, get_key_cooldown_remaining, mark_key_exhausted
+from clipforge.discovery.transcriber import chunk_cues_for_reels, write_ass_file
+from clipforge.editor.renderer import _build_base_layout_parts
 from clipforge.editor.smart_editor import (
     build_keep_segments,
     remap_cues_to_keep_segments,
     trim_dead_air_and_remap_cues,
 )
+from clipforge.publisher.seo_pack import generate_seo_pack
 from clipforge.publisher.session_manager import has_authenticated_cookies, is_platform_connected
 from clipforge.studio.licensing import generate_license_key, verify_license_key
 from clipforge.studio.server import create_app
@@ -165,6 +170,146 @@ class TestClipForgeV3Upgrades(unittest.TestCase):
             self.assertTrue(out.exists())
             self.assertGreater(saved, 1.5)
             self.assertLess(remapped[1]["rel_start"], 3.0)
+
+    def test_multi_key_failover_pool_rotates_on_429_to_backup_key(self):
+        from unittest.mock import MagicMock, patch
+
+        settings = {
+            "ai_provider": "openrouter",
+            "ai_keys": [
+                {"provider": "openrouter", "api_key": "sk-or-exhausted-1", "label": "OR #1"},
+                {"provider": "openrouter", "api_key": "sk-or-backup-2", "label": "OR #2"},
+            ],
+        }
+        pool = build_ordered_key_pool(settings)
+        self.assertEqual(len(pool), 2)
+        clear_key_cooldown("sk-or-exhausted-1")
+        clear_key_cooldown("sk-or-backup-2")
+
+        r429 = MagicMock(status_code=429, text="rate limit")
+        r200 = MagicMock(status_code=200)
+        r200.json.return_value = {
+            "choices": [
+                {
+                    "message": {
+                        "content": json.dumps(
+                            {
+                                "clips": [
+                                    {
+                                        "start_sec": 10,
+                                        "end_sec": 52,
+                                        "viral_score": 95,
+                                        "hook": "Insane clutch moment!",
+                                        "header_main": "UNREAL CLUTCH",
+                                        "reason": "High retention action",
+                                        "youtube_title": "Insane Clutch! #Shorts",
+                                        "youtube_description": "short",
+                                        "tiktok_caption": "short",
+                                        "instagram_caption": "short",
+                                    }
+                                ]
+                            }
+                        )
+                    }
+                }
+            ]
+        }
+
+        cues = [{"start_sec": 0.0, "end_sec": 55.0, "text": "Insane clutch moment happening right now!"}]
+        with patch("clipforge.ai.gemini_analyzer.discover_openrouter_free_models", return_value=["openrouter/free"]), \
+             patch("clipforge.ai.gemini_analyzer.httpx.post", side_effect=[r429, r200]):
+            res = analyze_transcript_for_clips(
+                cues=cues,
+                video_title="GTA 6 Stream",
+                streamer="Pasha",
+                game="GTA 6",
+                clip_count=1,
+                total_duration=120.0,
+                category="gaming",
+                key_pool=pool,
+            )
+
+        self.assertIn("OR #2", res["engine"])
+        self.assertGreater(get_key_cooldown_remaining("sk-or-exhausted-1"), 0)
+        # Auto-enriched rich SEO description (> 350 chars even when LLM returned 'short')
+        self.assertGreater(len(res["clips"][0]["youtube_description"]), 350)
+        self.assertGreater(len(res["clips"][0]["tiktok_caption"]), 140)
+        clear_key_cooldown("sk-or-exhausted-1")
+
+    def test_word_synced_captions_zero_drift_and_single_line_medium_bottom(self):
+        cues = [
+            {
+                "rel_start": 0.0,
+                "rel_end": 2.4,
+                "text": "Brother this exact moment is completely unbelievable",
+                "words": [
+                    {"word": "Brother", "start": 0.0, "end": 0.3},
+                    {"word": "this", "start": 0.31, "end": 0.5},
+                    {"word": "exact", "start": 0.52, "end": 0.8},
+                    {"word": "moment", "start": 0.82, "end": 1.1},
+                    {"word": "is", "start": 1.12, "end": 1.25},
+                    {"word": "completely", "start": 1.28, "end": 1.8},
+                    {"word": "unbelievable", "start": 1.82, "end": 2.38},
+                ],
+            },
+            {
+                "rel_start": 5.0,
+                "rel_end": 6.2,
+                "text": "Watch what happens next",
+                "words": [
+                    {"word": "Watch", "start": 5.0, "end": 5.25},
+                    {"word": "what", "start": 5.26, "end": 5.45},
+                    {"word": "happens", "start": 5.46, "end": 5.85},
+                    {"word": "next", "start": 5.86, "end": 6.18},
+                ],
+            },
+        ]
+        pop = chunk_cues_for_reels(cues, max_words=3, max_chars=18)
+        self.assertGreaterEqual(len(pop), 4)
+        # Every cue respects single-line max length (never jumps vertically!) and stays locked to voice
+        for c in pop:
+            self.assertLessEqual(len(c.text), 22)
+        self.assertAlmostEqual(pop[-1].end, 6.18, places=1)
+        self.assertGreaterEqual(pop[-1].start, 5.0)
+
+        # Verify no-facecam guard switches split_stack cleanly to single-screen & medium-bottom margin
+        parts, margin_v = _build_base_layout_parts("split_stack", preset=None, no_facecam=True)
+        joined = ";".join(parts)
+        self.assertNotIn("[cam]", joined)
+        self.assertLessEqual(margin_v, 400)
+        self.assertGreaterEqual(margin_v, 320)
+
+    def test_clip_schedule_and_rich_seo_api(self):
+        pack = generate_seo_pack("Pasha", "GTA 6", "Secret Vault Found!", category="gaming")
+        self.assertGreater(len(pack["youtube_description"]), 350)
+        self.assertGreater(len(pack["tiktok_caption"]), 140)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            app = create_app(data_root=tmp, start_scheduler=False)
+            client = TestClient(app)
+            from clipforge.studio.storage import StudioStorage
+
+            st = StudioStorage(data_root=tmp)
+            vid = Path(tmp) / "c1.mp4"
+            vid.write_bytes(b"mp4")
+            st.upsert_clip(
+                {
+                    "id": "job_x_c01",
+                    "title": "Test Clip #Shorts",
+                    "youtube_title": "Test Clip #Shorts",
+                    "youtube_description": pack["youtube_description"],
+                    "tiktok_caption": pack["tiktok_caption"],
+                    "video_path": str(vid),
+                    "thumbnail_path": str(vid),
+                }
+            )
+            r = client.post(
+                "/api/clips/job_x_c01/schedule",
+                json={"platforms": ["youtube", "tiktok"], "schedule_mode": "daily_slot"},
+            )
+            self.assertEqual(r.status_code, 200)
+            self.assertEqual(r.json()["post"]["clip_id"], "job_x_c01")
+            self.assertEqual(r.json()["post"]["status"], "pending")
 
 
 if __name__ == "__main__":

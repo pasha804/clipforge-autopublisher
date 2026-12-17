@@ -22,7 +22,7 @@ class TestStudioAPI(unittest.TestCase):
             r_tmpl = client.get("/api/templates")
             self.assertEqual(r_tmpl.status_code, 200)
             templates = r_tmpl.json()["templates"]
-            self.assertEqual(len(templates), 7)
+            self.assertEqual(len(templates), 10)
             for t in templates:
                 r_img = client.get(t["preview_url"])
                 self.assertEqual(r_img.status_code, 200)
