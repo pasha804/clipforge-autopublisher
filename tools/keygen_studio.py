@@ -211,21 +211,25 @@ KEYGEN_HTML = r"""<!DOCTYPE html>
     <div class="row-3">
       <div>
         <label>License Tier</label>
-        <select id="inp-tier">
+        <select id="inp-tier" onchange="onTierChange()">
           <option value="PRO">PRO (Single PC)</option>
           <option value="LIFETIME">LIFETIME VIP</option>
           <option value="AGENCY">AGENCY (Multi-PC)</option>
+          <option value="TRIAL1D">1-DAY TRIAL / DEMO</option>
           <option value="BETA">BETA / TESTER</option>
         </select>
       </div>
       <div>
         <label>Validity Duration</label>
         <select id="inp-days">
-          <option value="0" selected>Lifetime (Never Expires)</option>
+          <option value="1">1 Day (24-Hour Trial / Test)</option>
+          <option value="3">3 Days (Short Trial)</option>
+          <option value="7">7 Days (1 Week Trial)</option>
           <option value="30">30 Days (Monthly)</option>
           <option value="90">90 Days (Quarterly)</option>
           <option value="180">180 Days (6 Months)</option>
           <option value="365">365 Days (1 Year)</option>
+          <option value="0" selected>Lifetime (Never Expires)</option>
         </select>
       </div>
       <div>
@@ -249,7 +253,10 @@ KEYGEN_HTML = r"""<!DOCTYPE html>
         <input type="text" id="inp-notes" placeholder="JazzCash / SadaPay / Stripe ref">
       </div>
     </div>
-    <button class="btn" onclick="issueKey()">⚡ Generate Signed CF3 License Key</button>
+    <div style="display:flex; gap:10px; flex-wrap:wrap; align-items:center;">
+      <button class="btn" onclick="issueKey()">⚡ Generate Signed CF3 License Key</button>
+      <button class="btn btn-secondary" onclick="applyOneDayPreset()" title="Auto-fill 1-Day Trial tier, 1-Day expiry, and 0 price">🕒 1-Day Trial Preset</button>
+    </div>
 
     <div id="issued-box" class="key-box">
       <div style="font-size:11px; color:var(--muted); text-transform:uppercase; font-weight:700; margin-bottom:6px;">Issued License Key</div>
@@ -325,6 +332,23 @@ function fillLocalMachine() {
   document.getElementById('inp-machine').value = localMachineId;
 }
 
+function onTierChange() {
+  const t = document.getElementById('inp-tier').value;
+  if (t === 'TRIAL1D') {
+    document.getElementById('inp-days').value = '1';
+    document.getElementById('inp-price').value = '0';
+  }
+}
+
+function applyOneDayPreset() {
+  document.getElementById('inp-tier').value = 'TRIAL1D';
+  document.getElementById('inp-days').value = '1';
+  document.getElementById('inp-price').value = '0';
+  if (!document.getElementById('inp-notes').value.trim()) {
+    document.getElementById('inp-notes').value = '1-Day Free Trial / Demo';
+  }
+}
+
 async function issueKey() {
   const payload = {
     customer_name: document.getElementById('inp-cust').value.trim(),
@@ -361,7 +385,11 @@ function copyLastKey() {
 function copyWhatsAppMsg() {
   if (!lastIssued) return;
   const e = lastIssued;
-  const msg = `Assalam-o-Alaikum ${e.customer_name}!\n\nThank you for purchasing *ClipForge Studio (${e.tier})*.\n\n*Your Personal License Key:*\n\`${e.license_key}\`\n\n*Validity:* ${e.expires_at}\n*Device Lock:* ${e.machine_id === '*' ? 'Multi-PC Agency' : e.machine_id}\n\n*How to Activate:*\n1. Open ClipForge Studio\n2. Go to Tab 5 (AI, License & System)\n3. Paste your key and click Activate!\n\nLet me know if you need any help setting up your AI key or accounts.`;
+  const isTrial = e.tier === 'TRIAL1D' || Number(e.price || 0) === 0;
+  const intro = isTrial
+    ? `Here is your *ClipForge Studio (${e.tier})* test / trial license key.`
+    : `Thank you for purchasing *ClipForge Studio (${e.tier})*.`;
+  const msg = `Assalam-o-Alaikum ${e.customer_name}!\n\n${intro}\n\n*Your Personal License Key:*\n\`${e.license_key}\`\n\n*Valid Until:* ${e.expires_at}\n*Device Lock:* ${e.machine_id === '*' ? 'Multi-PC Agency' : e.machine_id}\n\n*How to Activate:*\n1. Open ClipForge Studio\n2. Go to Tab 5 (AI, License & System)\n3. Paste your key and click Activate!\n\nLet me know if you need any help setting up your AI key or accounts.`;
   navigator.clipboard.writeText(msg);
   document.getElementById('copy-msg').textContent = '✓ Ready-to-send WhatsApp delivery message copied!';
 }

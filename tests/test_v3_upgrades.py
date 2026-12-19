@@ -501,6 +501,45 @@ class TestClipForgeV3Upgrades(unittest.TestCase):
             self.assertIn("scheduleAutoSaveSettings", html)
             self.assertIn("Save AI Keys Now", html)
 
+    def test_seller_keygen_supports_one_day_trial_key_and_expiry(self):
+        from datetime import date, timedelta
+        from tools.keygen_studio import create_keygen_app
+
+        with tempfile.TemporaryDirectory() as tmp:
+            app = create_keygen_app(data_dir=tmp)
+            client = TestClient(app)
+            html = client.get("/").text
+            self.assertIn("TRIAL1D", html)
+            self.assertIn("1-Day Trial Preset", html)
+
+            r = client.post(
+                "/api/keys/issue",
+                json={
+                    "customer_name": "DemoTester",
+                    "machine_id": "AABBCCDDEEFF",
+                    "tier": "TRIAL1D",
+                    "days_valid": 1,
+                    "price": 0,
+                    "currency": "PKR",
+                },
+            )
+            self.assertEqual(r.status_code, 200)
+            key = r.json()["entry"]["license_key"]
+            self.assertIn("CF3-TRIAL1D-DEMOTESTER-AABBCCDDEEFF-", key)
+
+            # Valid today and tomorrow; expired 2 days later
+            secret = (Path(tmp) / "secret.key").read_text(encoding="utf-8").strip()
+            ok_now, info_now = verify_license_key(key, machine_id="AABBCCDDEEFF", secret=secret)
+            self.assertTrue(ok_now)
+            self.assertEqual(info_now["tier"], "TRIAL1D")
+
+            future_expired = date.today() + timedelta(days=3)
+            ok_later, info_later = verify_license_key(
+                key, machine_id="AABBCCDDEEFF", secret=secret, today=future_expired
+            )
+            self.assertFalse(ok_later)
+            self.assertTrue(info_later.get("expired"))
+
 
 if __name__ == "__main__":
     unittest.main()
