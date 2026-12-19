@@ -1,5 +1,6 @@
 """Discover VOD metadata, subtitles, and download surgical segments via native Python yt_dlp."""
 
+import json
 from pathlib import Path
 import re
 import shutil
@@ -8,6 +9,95 @@ import sys
 
 
 TIMESTAMP_COMMENT_RE = re.compile(r"(\d{1,2}:\d{2}(?::\d{2})?)")
+
+
+def export_youtube_netscape_cookies(sessions_dir: Path | str | None) -> Path | None:
+    """Convert connected YouTube Playwright/Patchright state JSON into a Netscape cookies.txt for yt_dlp."""
+    if not sessions_dir:
+        return None
+    root = Path(sessions_dir)
+    state_file = root / "youtube_state.json"
+    if not state_file.exists():
+        return None
+    try:
+        data = json.loads(state_file.read_text(encoding="utf-8"))
+        cookies = data.get("cookies") or []
+    except Exception:
+        return None
+
+    lines = ["# Netscape HTTP Cookie File", "# Auto-exported by ClipForge Studio for authenticated yt-dlp access"]
+    count = 0
+    for c in cookies:
+        dom = str(c.get("domain") or "").strip()
+        if not dom or not any(h in dom.lower() for h in ("youtube.com", "google.com")):
+            continue
+        name = str(c.get("name") or "").strip()
+        val = str(c.get("value") or "")
+        if not name:
+            continue
+        include_sub = "TRUE" if dom.startswith(".") else "FALSE"
+        path = str(c.get("path") or "/")
+        secure = "TRUE" if c.get("secure") else "FALSE"
+        try:
+            exp = int(float(c.get("expires", 0) or 0))
+            if exp < 0:
+                exp = 0
+        except Exception:
+            exp = 0
+        lines.append(f"{dom}\t{include_sub}\t{path}\t{secure}\t{exp}\t{name}\t{val}")
+        count += 1
+
+    if count == 0:
+        return None
+    out_txt = root / "youtube_cookies.txt"
+    try:
+        out_txt.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        return out_txt
+    except Exception:
+        return None
+
+
+def _run_ytdlp_with_resilience(base_opts: dict, action_fn, sessions_dir: Path | str | None = None):
+    """Run yt_dlp with automatic connected-YouTube cookie auth + multi-client anti-bot retry."""
+    import yt_dlp
+
+    cookie_path = export_youtube_netscape_cookies(sessions_dir)
+    attempts: list[dict] = []
+
+    if cookie_path and cookie_path.exists():
+        opt_ck = dict(base_opts)
+        opt_ck["cookiefile"] = str(cookie_path)
+        attempts.append(opt_ck)
+
+    attempts.append(dict(base_opts))
+
+    opt_multi = dict(base_opts)
+    ext_args = dict(opt_multi.get("extractor_args") or {})
+    yt_args = dict(ext_args.get("youtube") or {})
+    yt_args["player_client"] = ["tv_embedded", "android", "web"]
+    ext_args["youtube"] = yt_args
+    opt_multi["extractor_args"] = ext_args
+    if cookie_path and cookie_path.exists():
+        opt_multi["cookiefile"] = str(cookie_path)
+    attempts.append(opt_multi)
+
+    last_exc: Exception | None = None
+    for opts in attempts:
+        try:
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                return action_fn(ydl)
+        except Exception as exc:
+            last_exc = exc
+            continue
+
+    err_text = str(last_exc or "Unknown yt-dlp error")
+    if "not a bot" in err_text.lower() or "sign in to confirm" in err_text.lower():
+        raise RuntimeError(
+            "YouTube asked to confirm you're not a bot. Please make sure your YouTube account is connected "
+            "in Tab 4 (Social Accounts) — ClipForge will automatically reuse your signed-in YouTube cookies — "
+            "or click Reset & Re-Login in Tab 4 and retry."
+        ) from last_exc
+    raise RuntimeError(err_text) from last_exc
 
 
 def _hms_to_seconds(ts: str | float | int) -> float:
@@ -31,10 +121,8 @@ def _resolve_ffmpeg_location() -> str | None:
     return str(Path(found).parent) if found else None
 
 
-def fetch_stream_metadata(url: str, max_comments: int = 40) -> dict:
+def fetch_stream_metadata(url: str, max_comments: int = 40, sessions_dir: Path | str | None = None) -> dict:
     """Fetch YouTube/VOD metadata, chapters, heatmap, and timestamp hints using native yt_dlp."""
-    import yt_dlp
-
     ydl_opts = {
         "quiet": True,
         "no_warnings": True,
@@ -46,8 +134,7 @@ def fetch_stream_metadata(url: str, max_comments: int = 40) -> dict:
     if _resolve_ffmpeg_location():
         ydl_opts["ffmpeg_location"] = _resolve_ffmpeg_location()
 
-    with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-        data = ydl.extract_info(url, download=False)
+    data = _run_ytdlp_with_resilience(ydl_opts, lambda ydl: ydl.extract_info(url, download=False), sessions_dir=sessions_dir)
 
     if not isinstance(data, dict):
         raise RuntimeError(f"Could not read video metadata for URL: {url}")
@@ -90,10 +177,13 @@ def fetch_stream_metadata(url: str, max_comments: int = 40) -> dict:
     }
 
 
-def download_subtitles(url: str, out_dir: Path | str, sub_langs: str = "en,hi,ur,hi-orig") -> list[Path]:
+def download_subtitles(
+    url: str,
+    out_dir: Path | str,
+    sub_langs: str = "en,hi,ur,hi-orig",
+    sessions_dir: Path | str | None = None,
+) -> list[Path]:
     """Download auto-generated VTT subtitles cleanly, returning [] gracefully on HTTP 429 or missing subs."""
-    import yt_dlp
-
     dest = Path(out_dir)
     dest.mkdir(parents=True, exist_ok=True)
     langs = [s.strip() for s in sub_langs.split(",") if s.strip()]
@@ -112,15 +202,20 @@ def download_subtitles(url: str, out_dir: Path | str, sub_langs: str = "en,hi,ur
         "outtmpl": out_tmpl,
     }
     try:
-        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            ydl.extract_info(url, download=True)
+        _run_ytdlp_with_resilience(ydl_opts, lambda ydl: ydl.extract_info(url, download=True), sessions_dir=sessions_dir)
     except Exception:
         # Gracefully fall back to offline Whisper per-clip transcription when YouTube rate-limits VTTs
         pass
     return sorted(dest.glob("subs*.vtt"))
 
 
-def download_segment(url: str, start_ts: str, end_ts: str, output_file: Path | str) -> Path:
+def download_segment(
+    url: str,
+    start_ts: str,
+    end_ts: str,
+    output_file: Path | str,
+    sessions_dir: Path | str | None = None,
+) -> Path:
     """Download only the exact [start_ts, end_ts] range from a YouTube URL or slice a local MP4."""
     out_path = Path(output_file)
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -187,8 +282,7 @@ def download_segment(url: str, start_ts: str, end_ts: str, output_file: Path | s
     if ff_loc:
         ydl_opts["ffmpeg_location"] = ff_loc
 
-    with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-        ydl.download([url])
+    _run_ytdlp_with_resilience(ydl_opts, lambda ydl: ydl.download([url]), sessions_dir=sessions_dir)
 
     if out_path.exists():
         return out_path

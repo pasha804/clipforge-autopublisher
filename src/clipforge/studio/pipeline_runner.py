@@ -157,14 +157,15 @@ class JobManager:
             duration = max(12.0, info["duration"])
             cues = transcribe_video_local(source_url, model_size="tiny", download_root=self.storage.data_root / "models")
         else:
-            meta = fetch_stream_metadata(source_url, max_comments=60)
+            sess_dir = settings.get("sessions_dir")
+            meta = fetch_stream_metadata(source_url, max_comments=60, sessions_dir=sess_dir)
             video_title = meta.get("title") or video_title
             duration = float(meta.get("duration") or 600.0)
             chapters = meta.get("chapters") or []
             heatmap = meta.get("heatmap") or []
             if streamer == "Creator" and meta.get("channel"):
                 streamer = str(meta["channel"])
-            vtts = download_subtitles(source_url, tmp_dir)
+            vtts = download_subtitles(source_url, tmp_dir, sessions_dir=sess_dir)
             if vtts:
                 cues = parse_vtt_file(vtts[0])
 
@@ -329,7 +330,8 @@ class JobManager:
                     self._log(job_id, f"Local video probed ({info['width']}x{info['height']}, {duration:.1f}s). Transcribing locally{first_time_note}...")
                     cues = transcribe_video_local(source_url, model_size="tiny", download_root=models_dir)
                 else:
-                    meta = fetch_stream_metadata(source_url, max_comments=60)
+                    sess_dir = settings.get("sessions_dir")
+                    meta = fetch_stream_metadata(source_url, max_comments=60, sessions_dir=sess_dir)
                     video_title = meta.get("title") or video_title
                     duration = float(meta.get("duration") or 600.0)
                     chapters = meta.get("chapters") or []
@@ -337,7 +339,7 @@ class JobManager:
                     if streamer == "Creator" and meta.get("channel"):
                         streamer = str(meta["channel"])
                     self._log(job_id, f"VOD loaded: {video_title} ({duration/60:.1f} mins). Fetching subtitles...")
-                    vtts = download_subtitles(source_url, raw_dir)
+                    vtts = download_subtitles(source_url, raw_dir, sessions_dir=sess_dir)
                     if vtts:
                         cues = parse_vtt_file(vtts[0])
                         self._log(job_id, f"Parsed {len(cues)} raw transcript cues from {vtts[0].name}.")
@@ -389,7 +391,7 @@ class JobManager:
                 start_hms = _seconds_to_hms(plan["start_sec"])
                 end_hms = _seconds_to_hms(plan["end_sec"])
                 self._log(job_id, f"Clip #{idx}: {start_hms} -> {end_hms} | Hook: {plan['hook']}")
-                download_segment(source_url, start_hms, end_hms, raw_seg)
+                download_segment(source_url, start_hms, end_hms, raw_seg, sessions_dir=settings.get("sessions_dir"))
 
                 # EXACT VOICE-SYNCED TRANSCRIPTION (millisecond word_timestamps on the actual cut clip!)
                 clip_dur = max(10.0, float(plan["end_sec"]) - float(plan["start_sec"]))

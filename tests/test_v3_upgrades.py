@@ -431,6 +431,45 @@ class TestClipForgeV3Upgrades(unittest.TestCase):
             self.assertFalse(sm.is_platform_connected(root, "youtube"))
             self.assertEqual(statuses[-1][0], "incomplete")
 
+    def test_export_youtube_netscape_cookies_from_state_json(self):
+        from clipforge.discovery.stream_finder import export_youtube_netscape_cookies
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            state_path = root / "youtube_state.json"
+            state_path.write_text(
+                json.dumps(
+                    {
+                        "cookies": [
+                            {
+                                "domain": ".youtube.com",
+                                "path": "/",
+                                "secure": True,
+                                "expires": 1832000000.5,
+                                "name": "SAPISID",
+                                "value": "test_sapisid_val",
+                            },
+                            {
+                                "domain": ".tiktok.com",
+                                "path": "/",
+                                "secure": True,
+                                "expires": 1832000000,
+                                "name": "sessionid",
+                                "value": "should_be_ignored",
+                            },
+                        ]
+                    }
+                ),
+                encoding="utf-8",
+            )
+            ck = export_youtube_netscape_cookies(root)
+            self.assertIsNotNone(ck)
+            assert ck is not None
+            txt = ck.read_text(encoding="utf-8")
+            self.assertIn("# Netscape HTTP Cookie File", txt)
+            self.assertIn(".youtube.com\tTRUE\t/\tTRUE\t1832000000\tSAPISID\ttest_sapisid_val", txt)
+            self.assertNotIn("tiktok.com", txt)
+
 
 if __name__ == "__main__":
     unittest.main()

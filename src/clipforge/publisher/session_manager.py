@@ -183,7 +183,7 @@ def disconnect_account(sessions_root: Path | str, platform_key: str) -> bool:
         raise ValueError(f"Unsupported platform '{platform_key}'")
     root = Path(sessions_root)
     removed = False
-    for fname in (f"{platform_key}_state.json", f"{platform_key}_auth.json"):
+    for fname in (f"{platform_key}_state.json", f"{platform_key}_auth.json", f"{platform_key}_cookies.txt"):
         fp = root / fname
         if fp.exists():
             try:
