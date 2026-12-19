@@ -470,6 +470,37 @@ class TestClipForgeV3Upgrades(unittest.TestCase):
             self.assertIn(".youtube.com\tTRUE\t/\tTRUE\t1832000000\tSAPISID\ttest_sapisid_val", txt)
             self.assertNotIn("tiktok.com", txt)
 
+    def test_openrouter_and_provider_persist_across_app_restart(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            app1 = create_app(data_root=tmp, start_scheduler=False)
+            c1 = TestClient(app1)
+            r_save = c1.post(
+                "/api/settings",
+                json={
+                    "ai_provider": "openrouter",
+                    "openrouter_api_key": "sk-or-v1-test-persist-123456",
+                    "gemini_api_key": "AIza-test-backup-7890",
+                },
+            )
+            self.assertEqual(r_save.status_code, 200)
+
+            # Simulate full EXE restart with brand-new app instance on same data_root
+            app2 = create_app(data_root=tmp, start_scheduler=False)
+            c2 = TestClient(app2)
+            s = c2.get("/api/settings").json()
+            self.assertEqual(s["ai_provider"], "openrouter")
+            self.assertEqual(s["openrouter_api_key"], "sk-or-v1-test-persist-123456")
+            self.assertEqual(s["gemini_api_key"], "AIza-test-backup-7890")
+
+            ks = c2.get("/api/ai/keys/status").json()
+            self.assertEqual(ks["active_provider"], "openrouter")
+            self.assertEqual(ks["keys"][0]["provider"], "openrouter")
+            self.assertEqual(ks["keys"][1]["provider"], "gemini")
+
+            html = c2.get("/").text
+            self.assertIn("scheduleAutoSaveSettings", html)
+            self.assertIn("Save AI Keys Now", html)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -859,7 +859,7 @@
       <div class="grid-2">
         <div>
           <label>Active AI Provider</label>
-          <select id="set-ai-provider">
+          <select id="set-ai-provider" onchange="scheduleAutoSaveSettings(0)">
             <option value="gemini">Google Gemini (Free AI Studio — gemini-2.5-flash)</option>
             <option value="groq">Groq Cloud (Free Fast Llama 3.3 70B)</option>
             <option value="openrouter">OpenRouter (Free &amp; Pro Multi-Models)</option>
@@ -867,22 +867,22 @@
         </div>
         <div>
           <label>Optional Custom Model Override (Leave Blank for Auto Default)</label>
-          <input type="text" id="set-ai-model" placeholder="e.g. llama-3.3-70b-versatile or gemini-2.5-flash">
+          <input type="text" id="set-ai-model" placeholder="e.g. llama-3.3-70b-versatile or gemini-2.5-flash" oninput="scheduleAutoSaveSettings(500)" onchange="scheduleAutoSaveSettings(0)">
         </div>
       </div>
 
       <div class="grid-3" style="margin-top:14px;">
         <div>
           <label>Google Gemini API Key</label>
-          <input type="password" id="set-gemini-key" placeholder="AIzaSy...">
+          <input type="password" id="set-gemini-key" placeholder="AIzaSy..." oninput="scheduleAutoSaveSettings(400)" onchange="scheduleAutoSaveSettings(0)">
         </div>
         <div>
           <label>Groq API Key</label>
-          <input type="password" id="set-groq-key" placeholder="gsk_...">
+          <input type="password" id="set-groq-key" placeholder="gsk_..." oninput="scheduleAutoSaveSettings(400)" onchange="scheduleAutoSaveSettings(0)">
         </div>
         <div>
           <label>OpenRouter API Key</label>
-          <input type="password" id="set-openrouter-key" placeholder="sk-or-v1-...">
+          <input type="password" id="set-openrouter-key" placeholder="sk-or-v1-..." oninput="scheduleAutoSaveSettings(400)" onchange="scheduleAutoSaveSettings(0)">
         </div>
       </div>
       <div style="margin-top:14px; padding:12px; background:var(--bg); border:1px solid var(--border); border-radius:8px;">
@@ -893,6 +893,7 @@
         <div id="set-keys-pool"></div>
       </div>
       <div style="margin-top:12px; display:flex; align-items:center; flex-wrap:wrap; gap:10px;">
+        <button class="btn btn-sm" onclick="saveSettings(false)">💾 Save AI Keys Now</button>
         <button class="btn btn-secondary" onclick="testActiveAIKey()">Test Active AI Key</button>
         <button class="btn btn-emerald btn-sm" onclick="testAllPoolKeys()">Test Entire Key Pool</button>
         <button class="btn btn-secondary" onclick="discoverFreeModels()">Auto-Detect Live Free Models</button>
@@ -906,17 +907,17 @@
       <div class="grid-2">
         <div>
           <label>Daily Auto-Post Time Slots (24-hr comma separated, e.g. 17:00, 19:00)</label>
-          <input type="text" id="set-daily-slots" value="17:00, 19:00">
+          <input type="text" id="set-daily-slots" value="17:00, 19:00" onchange="scheduleAutoSaveSettings(0)">
         </div>
         <div>
           <label>Local Clips Storage Folder</label>
-          <input type="text" id="set-storage-dir" placeholder="C:\Users\You\Documents\ClipForge Clips">
+          <input type="text" id="set-storage-dir" placeholder="C:\Users\You\Documents\ClipForge Clips" onchange="scheduleAutoSaveSettings(0)">
         </div>
       </div>
       <div class="grid-2" style="margin-top:12px;">
         <div>
           <label>Browser Engine for Auto-Posting</label>
-          <select id="set-browser">
+          <select id="set-browser" onchange="scheduleAutoSaveSettings(0)">
             <option value="auto">Auto (Prefer System Chrome / Edge)</option>
             <option value="chrome">Google Chrome</option>
             <option value="msedge">Microsoft Edge</option>
@@ -925,24 +926,24 @@
         </div>
         <div>
           <label>Remote Playwright Selectors JSON URL (Optional)</label>
-          <input type="text" id="set-remote-sel" placeholder="https://raw.githubusercontent.com/.../selectors.json">
+          <input type="text" id="set-remote-sel" placeholder="https://raw.githubusercontent.com/.../selectors.json" onchange="scheduleAutoSaveSettings(0)">
         </div>
       </div>
       <div style="margin-top:14px; display:flex; flex-direction:column; gap:10px;">
         <label class="check-row">
-          <input type="checkbox" id="set-silent-uploads" checked>
+          <input type="checkbox" id="set-silent-uploads" checked onchange="scheduleAutoSaveSettings(0)">
           <span>Run all social uploads silently in background (headless — no browser popup windows)</span>
         </label>
         <label class="check-row">
-          <input type="checkbox" id="set-exact-sync" checked>
+          <input type="checkbox" id="set-exact-sync" checked onchange="scheduleAutoSaveSettings(0)">
           <span>Exact word-level voice-sync captions (runs fast local Whisper per clip so captions never lag behind voice)</span>
         </label>
         <label class="check-row">
-          <input type="checkbox" id="set-roman-urdu" checked>
+          <input type="checkbox" id="set-roman-urdu" checked onchange="scheduleAutoSaveSettings(0)">
           <span>Auto-convert Urdu/Hindi captions into Roman Urdu (keeps English speech in English)</span>
         </label>
         <label class="check-row">
-          <input type="checkbox" id="set-startup">
+          <input type="checkbox" id="set-startup" onchange="scheduleAutoSaveSettings(0)">
           <span>Start ClipForge Studio minimized in Windows System Tray on PC login (keeps Daily Post Queue running automatically)</span>
         </label>
       </div>
@@ -959,8 +960,15 @@ let selectedTemplate = 'split_stack';
 let activeJobId = null;
 let jobPoller = null;
 let currentMachineId = '';
+let settingsLoaded = false;
+let autoSaveTimer = null;
 
 function switchTab(id, btn) {
+  if (autoSaveTimer) {
+    clearTimeout(autoSaveTimer);
+    autoSaveTimer = null;
+    saveSettings(true);
+  }
   document.querySelectorAll('.tab').forEach(el => el.classList.remove('active'));
   document.querySelectorAll('.nav-btn').forEach(el => el.classList.remove('active'));
   document.getElementById('tab-' + id).classList.add('active');
@@ -1002,15 +1010,18 @@ function addKeyRow(containerId, item = null) {
   const prov = (item && item.provider) || 'openrouter';
   const keyVal = (item && item.api_key) || '';
   const lbl = (item && item.label) || `Backup Key #${idx}`;
+  const isSettingsPool = (containerId === 'set-keys-pool');
+  const autoAttr = isSettingsPool ? ' onchange="scheduleAutoSaveSettings(0)" oninput="scheduleAutoSaveSettings(400)"' : '';
+  const rmAct = isSettingsPool ? 'this.parentElement.remove(); scheduleAutoSaveSettings(0);' : 'this.parentElement.remove()';
   row.innerHTML = `
-    <select class="kr-prov">
+    <select class="kr-prov"${isSettingsPool ? ' onchange="scheduleAutoSaveSettings(0)"' : ''}>
       <option value="gemini" ${prov === 'gemini' ? 'selected' : ''}>Gemini</option>
       <option value="openrouter" ${prov === 'openrouter' ? 'selected' : ''}>OpenRouter</option>
       <option value="groq" ${prov === 'groq' ? 'selected' : ''}>Groq</option>
     </select>
-    <input type="password" class="kr-key" value="${keyVal}" placeholder="Paste API key (AIza... / sk-or-... / gsk_...)">
-    <input type="text" class="kr-label" value="${lbl}" placeholder="Label (e.g. Key #2)">
-    <button class="btn btn-danger btn-sm" onclick="this.parentElement.remove()">✕</button>`;
+    <input type="password" class="kr-key" value="${keyVal}" placeholder="Paste API key (AIza... / sk-or-... / gsk_...)"${autoAttr}>
+    <input type="text" class="kr-label" value="${lbl}" placeholder="Label (e.g. Key #2)"${autoAttr}>
+    <button class="btn btn-danger btn-sm" onclick="${rmAct}">✕</button>`;
   box.appendChild(row);
 }
 
@@ -1234,12 +1245,13 @@ async function loadSettings() {
     poolBox.innerHTML = '';
     (s.ai_keys || []).forEach(item => addKeyRow('set-keys-pool', item));
   }
+  settingsLoaded = true;
   refreshCreatorProfileBar();
 }
 
-async function saveSettings() {
+function _buildSettingsPayload() {
   const slotsRaw = document.getElementById('set-daily-slots').value.split(',').map(x => x.trim()).filter(Boolean);
-  const payload = {
+  return {
     ai_provider: document.getElementById('set-ai-provider').value,
     ai_model: document.getElementById('set-ai-model').value.trim(),
     ai_keys: collectKeyRows('set-keys-pool'),
@@ -1258,18 +1270,65 @@ async function saveSettings() {
     auto_upload_platforms: ['youtube', 'tiktok', 'instagram', 'facebook'],
     onboarding_completed: true
   };
-  await fetch('/api/settings', {
+}
+
+function scheduleAutoSaveSettings(delayMs = 400) {
+  if (!settingsLoaded) return;
+  if (autoSaveTimer) clearTimeout(autoSaveTimer);
+  if (delayMs <= 0) {
+    autoSaveTimer = null;
+    saveSettings(true);
+    return;
+  }
+  autoSaveTimer = setTimeout(() => {
+    autoSaveTimer = null;
+    saveSettings(true);
+  }, delayMs);
+}
+
+window.addEventListener('beforeunload', () => {
+  if (settingsLoaded && autoSaveTimer) {
+    clearTimeout(autoSaveTimer);
+    autoSaveTimer = null;
+    try {
+      const blob = new Blob([JSON.stringify(_buildSettingsPayload())], { type: 'application/json' });
+      navigator.sendBeacon('/api/settings', blob);
+    } catch (_) {}
+  }
+});
+
+async function saveSettings(silent = false) {
+  if (!settingsLoaded) return;
+  const payload = _buildSettingsPayload();
+  const res = await fetch('/api/settings', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload)
   });
   const msg = document.getElementById('settings-save-msg');
-  msg.style.color = '#34D399';
-  msg.textContent = '✓ All settings, multi-key pool & upload preferences saved!';
-  loadSettings();
+  const aiMsg = document.getElementById('ai-test-msg');
+  if (res.ok) {
+    if (msg) {
+      msg.style.color = '#34D399';
+      msg.textContent = silent ? '✓ Auto-saved permanently to local vault!' : '✓ All settings, multi-key pool & upload preferences saved!';
+    }
+    if (!silent && aiMsg) {
+      aiMsg.style.color = '#34D399';
+      aiMsg.textContent = `✓ Saved permanently! Primary provider: ${payload.ai_provider.toUpperCase()}`;
+    } else if (silent && aiMsg && !aiMsg.textContent.includes('Testing')) {
+      aiMsg.style.color = '#34D399';
+      aiMsg.textContent = `✓ Auto-saved (${payload.ai_provider.toUpperCase()})`;
+    }
+    refreshCreatorProfileBar();
+    if (!silent) loadSettings();
+  } else if (msg) {
+    msg.style.color = '#F87171';
+    msg.textContent = '✗ Could not save settings — check server status.';
+  }
 }
 
 async function testAllPoolKeys() {
+  await saveSettings(true);
   const msg = document.getElementById('ai-test-msg');
   msg.style.color = 'var(--amber)';
   msg.textContent = 'Testing every API key in your failover pool...';
@@ -1280,6 +1339,7 @@ async function testAllPoolKeys() {
 }
 
 async function testActiveAIKey() {
+  await saveSettings(true);
   const provider = document.getElementById('set-ai-provider').value;
   const keyMap = {
     gemini: document.getElementById('set-gemini-key').value.trim(),
@@ -1301,6 +1361,7 @@ async function testActiveAIKey() {
 }
 
 async function discoverFreeModels() {
+  await saveSettings(true);
   const provider = document.getElementById('set-ai-provider').value;
   const keyMap = {
     gemini: document.getElementById('set-gemini-key').value.trim(),
@@ -1325,7 +1386,7 @@ async function discoverFreeModels() {
     const chip = document.createElement('button');
     chip.className = 'btn btn-secondary btn-sm';
     chip.textContent = m;
-    chip.onclick = () => { document.getElementById('set-ai-model').value = m; };
+    chip.onclick = () => { document.getElementById('set-ai-model').value = m; scheduleAutoSaveSettings(0); };
     box.appendChild(chip);
   });
 }
