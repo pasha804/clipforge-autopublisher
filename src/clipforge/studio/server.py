@@ -151,7 +151,19 @@ def create_app(data_root: Path | str | None = None, start_scheduler: bool = True
         generate_all_previews(previews_dir)
 
     app.mount("/previews", StaticFiles(directory=str(previews_dir)), name="previews")
+    brand_dir = base_dir / "assets" / "brand"
+    if not brand_dir.exists():
+        brand_dir = Path(__file__).resolve().parents[3] / "assets" / "brand"
+    if brand_dir.exists():
+        app.mount("/brand", StaticFiles(directory=str(brand_dir)), name="brand")
     ui_file = Path(__file__).resolve().parents[1] / "ui" / "index.html"
+
+    @app.get("/favicon.ico", include_in_schema=False)
+    def favicon():
+        ico = brand_dir / "clipforge_icon.ico"
+        if ico.exists():
+            return FileResponse(str(ico), media_type="image/x-icon")
+        return HTMLResponse("", status_code=204)
 
     @app.get("/", response_class=HTMLResponse)
     def index():

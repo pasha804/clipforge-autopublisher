@@ -39,11 +39,19 @@ def _launch_app_window(url: str) -> None:
 
 def _create_tray_icon_image():
     from PIL import Image, ImageDraw
+    from clipforge.studio.storage import get_app_base_dir
+
+    brand_icon = get_app_base_dir() / "assets" / "brand" / "clipforge_icon.png"
+    if brand_icon.exists():
+        try:
+            return Image.open(brand_icon).convert("RGBA").resize((64, 64), Image.Resampling.LANCZOS)
+        except Exception:
+            pass
 
     img = Image.new("RGBA", (64, 64), (10, 14, 22, 255))
     d = ImageDraw.Draw(img)
-    d.rounded_rectangle([4, 4, 60, 60], radius=14, fill=(15, 23, 42, 255), outline=(245, 158, 11, 255), width=4)
-    d.polygon([(24, 18), (48, 32), (24, 46)], fill=(245, 158, 11, 255))
+    d.rounded_rectangle([4, 4, 60, 60], radius=14, fill=(15, 23, 42, 255), outline=(56, 189, 248, 255), width=4)
+    d.polygon([(24, 18), (48, 32), (24, 46)], fill=(168, 85, 247, 255))
     return img
 
 

@@ -24,6 +24,7 @@ OutputBaseFilename=ClipForgeStudio_v3.1_Setup
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
+SetupIconFile=E:\location\clipforge-autopublisher\assets\brand\clipforge_icon.ico
 UninstallDisplayIcon={app}\{#MyAppExeName}
 CloseApplications=yes
 RestartApplications=no

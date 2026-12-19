@@ -4,6 +4,8 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>ClipForge Studio v3.1 — AI Clipper, Multi-Key Failover &amp; Auto-Poster</title>
+<link rel="icon" type="image/png" href="/brand/clipforge_icon.png">
+<link rel="shortcut icon" href="/favicon.ico">
 <style>
   :root {
     --bg: #090C10;
@@ -469,18 +471,157 @@
     padding: 24px 26px;
     box-shadow: 0 24px 60px rgba(0,0,0,0.65);
   }
+
+  /* Cinematic Animated Startup Intro Splash */
+  #cf-intro {
+    position: fixed;
+    inset: 0;
+    z-index: 9999;
+    background:
+      radial-gradient(circle at 38% 45%, rgba(6, 182, 212, 0.16), transparent 45%),
+      radial-gradient(circle at 64% 45%, rgba(168, 85, 247, 0.16), transparent 45%),
+      #070A0F;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    opacity: 1;
+    transition: opacity 0.55s cubic-bezier(0.22, 1, 0.36, 1), transform 0.55s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  #cf-intro.hide {
+    opacity: 0;
+    transform: scale(1.045);
+    pointer-events: none;
+  }
+  .intro-logo-wrap {
+    position: relative;
+    width: 196px;
+    height: 196px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    animation: cfPopIn 0.85s cubic-bezier(0.2, 0.95, 0.3, 1.08) both;
+  }
+  .intro-halo {
+    position: absolute;
+    inset: -14px;
+    border-radius: 46px;
+    background: conic-gradient(from 0deg, rgba(34,211,238,0.65), rgba(168,85,247,0.65), rgba(34,211,238,0.08), rgba(34,211,238,0.65));
+    filter: blur(18px);
+    opacity: 0.72;
+    animation: cfSpinGlow 3.2s linear infinite;
+  }
+  .intro-logo {
+    position: relative;
+    width: 184px;
+    height: 184px;
+    border-radius: 38px;
+    object-fit: cover;
+    box-shadow: 0 24px 64px rgba(0, 0, 0, 0.75);
+    border: 1.5px solid rgba(148, 163, 184, 0.35);
+  }
+  .intro-title {
+    margin-top: 26px;
+    font-size: 32px;
+    font-weight: 900;
+    letter-spacing: 5px;
+    color: #F8FAFC;
+    text-transform: uppercase;
+    animation: cfFadeUp 0.7s 0.25s ease-out both;
+  }
+  .intro-sub {
+    margin-top: 6px;
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 3.4px;
+    color: #7DD3FC;
+    text-transform: uppercase;
+    animation: cfFadeUp 0.7s 0.38s ease-out both;
+  }
+  .intro-bar {
+    margin-top: 24px;
+    width: 240px;
+    height: 4px;
+    border-radius: 99px;
+    background: rgba(148, 163, 184, 0.16);
+    overflow: hidden;
+    animation: cfFadeUp 0.6s 0.45s ease-out both;
+  }
+  .intro-bar-fill {
+    height: 100%;
+    width: 0%;
+    border-radius: 99px;
+    background: linear-gradient(90deg, #22D3EE, #A855F7);
+    animation: cfFill 2.05s 0.25s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  }
+  .intro-hint {
+    margin-top: 14px;
+    font-size: 11px;
+    color: #64748B;
+    letter-spacing: 0.6px;
+    animation: cfFadeUp 0.6s 0.7s ease-out both;
+  }
+  .brand-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .brand-logo-img {
+    width: 40px;
+    height: 40px;
+    border-radius: 10px;
+    object-fit: cover;
+    border: 1px solid rgba(56, 189, 248, 0.35);
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
+    flex-shrink: 0;
+  }
+  @keyframes cfPopIn {
+    0% { opacity: 0; transform: scale(0.72) translateY(16px); }
+    100% { opacity: 1; transform: scale(1) translateY(0); }
+  }
+  @keyframes cfFadeUp {
+    0% { opacity: 0; transform: translateY(12px); }
+    100% { opacity: 1; transform: translateY(0); }
+  }
+  @keyframes cfSpinGlow {
+    0% { transform: rotate(0deg); }
+    100% { transform: rotate(360deg); }
+  }
+  @keyframes cfFill {
+    0% { width: 0%; }
+    65% { width: 78%; }
+    100% { width: 100%; }
+  }
 </style>
 </head>
 <body>
 
+<!-- Animated Branded Startup Intro Splash -->
+<div id="cf-intro" onclick="dismissIntro()" title="Click anywhere to skip intro">
+  <div class="intro-logo-wrap">
+    <div class="intro-halo"></div>
+    <img class="intro-logo" src="/brand/clipforge_icon.png" alt="ClipForge Studio">
+  </div>
+  <div class="intro-title">CLIPFORGE</div>
+  <div class="intro-sub">AI Video Automation · v3.1</div>
+  <div class="intro-bar"><div class="intro-bar-fill"></div></div>
+  <div class="intro-hint">Initializing AI Engine, FFmpeg &amp; Social Vault…</div>
+</div>
+
 <!-- 4-Step Commercial Guided Onboarding Wizard (Hard-Locked Until Valid License!) -->
 <div id="onboarding-modal" class="modal-backdrop">
   <div class="modal-card" style="max-width:680px;">
-    <div style="display:flex; justify-content:space-between; align-items:center;">
-      <div style="font-size:11px; color:var(--amber); font-weight:800; letter-spacing:1.2px; text-transform:uppercase;">Commercial Guided Setup · ClipForge Studio v3.1</div>
+    <div style="display:flex; justify-content:space-between; align-items:center; gap:12px;">
+      <div style="display:flex; align-items:center; gap:10px;">
+        <img src="/brand/clipforge_icon.png" alt="ClipForge" style="width:36px; height:36px; border-radius:9px; border:1px solid rgba(56,189,248,0.4);">
+        <div>
+          <div style="font-size:10.5px; color:#38BDF8; font-weight:800; letter-spacing:1.2px; text-transform:uppercase;">Commercial Guided Setup · ClipForge Studio v3.1</div>
+          <h2 style="font-size:20px; margin-top:2px;">Setup Your Automated Clipping Studio</h2>
+        </div>
+      </div>
       <button id="wiz-skip-btn" class="btn btn-secondary btn-sm" style="display:none;" onclick="closeOnboardingModal()">Close</button>
     </div>
-    <h2 style="font-size:21px; margin-top:4px;">Setup Your Automated Clipping Studio</h2>
     <div class="wiz-steps">
       <div id="ws-ind-1" class="wiz-step active">1. License</div>
       <div id="ws-ind-2" class="wiz-step">2. AI Key Vault</div>
@@ -592,8 +733,13 @@
 <aside>
   <div>
     <div class="brand">
-      <div class="brand-kicker">ClipForge Studio v3.1</div>
-      <h1>AI Clipper &amp; Poster</h1>
+      <div class="brand-row">
+        <img class="brand-logo-img" src="/brand/clipforge_icon.png" alt="ClipForge">
+        <div>
+          <div class="brand-kicker" style="color:#38BDF8;">ClipForge Studio v3.1</div>
+          <h1>AI Clipper &amp; Poster</h1>
+        </div>
+      </div>
       <div id="sidebar-lic-pill" class="lic-pill trial" onclick="switchTab('settings', document.querySelectorAll('.nav-btn')[4])">
         <span id="sidebar-lic-text">License: Trial</span>
         <span>⚙</span>
@@ -1844,6 +1990,15 @@ async function deleteScheduled(postId) {
   await fetch(`/api/schedule/${postId}`, { method: 'DELETE' });
   loadSchedule();
 }
+
+// Startup Intro Splash controller (plays smoothly on every launch, click to skip)
+function dismissIntro() {
+  const el = document.getElementById('cf-intro');
+  if (!el || el.classList.contains('hide')) return;
+  el.classList.add('hide');
+  setTimeout(() => { el.style.display = 'none'; }, 580);
+}
+setTimeout(dismissIntro, 2450);
 
 // Initial bootstrap
 loadTemplates();

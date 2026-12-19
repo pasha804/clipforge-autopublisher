@@ -578,6 +578,36 @@ class TestClipForgeV3Upgrades(unittest.TestCase):
         self.assertTrue(fb_out(_P("https://www.facebook.com/checkpoint/999")))
         self.assertFalse(fb_out(_P("https://www.facebook.com/")))
 
+    def test_brand_logo_favicon_and_startup_intro_served(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            app = create_app(data_root=tmp, start_scheduler=False)
+            client = TestClient(app)
+
+            r_html = client.get("/")
+            self.assertEqual(r_html.status_code, 200)
+            self.assertIn('id="cf-intro"', r_html.text)
+            self.assertIn("/brand/clipforge_icon.png", r_html.text)
+            self.assertIn("dismissIntro", r_html.text)
+
+            r_icon = client.get("/brand/clipforge_icon.png")
+            self.assertEqual(r_icon.status_code, 200)
+            self.assertGreater(len(r_icon.content), 10000)
+
+            r_fav = client.get("/favicon.ico")
+            self.assertEqual(r_fav.status_code, 200)
+
+    def test_stream_finder_does_not_use_deprecated_tv_embedded(self):
+        sf_src = (
+            Path(__file__).resolve().parents[1]
+            / "src"
+            / "clipforge"
+            / "discovery"
+            / "stream_finder.py"
+        ).read_text(encoding="utf-8")
+        self.assertNotIn('"tv_embedded"', sf_src)
+        self.assertIn('"android_vr"', sf_src)
+        self.assertIn("_source_cache.mp4", sf_src)
+
 
 if __name__ == "__main__":
     unittest.main()

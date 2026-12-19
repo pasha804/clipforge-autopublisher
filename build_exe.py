@@ -41,6 +41,7 @@ def build():
     generate_all_previews(ROOT / "assets" / "template_previews")
     injected_secret_file = _prepare_private_secret()
 
+    icon_path = ROOT / "assets" / "brand" / "clipforge_icon.ico"
     cmd = [
         sys.executable,
         "-m",
@@ -51,6 +52,7 @@ def build():
         "--noconsole",
         "--name",
         "ClipForgeStudio",
+        *(["--icon", str(icon_path)] if icon_path.exists() else []),
         "--distpath",
         str(DIST_DIR),
         "--workpath",

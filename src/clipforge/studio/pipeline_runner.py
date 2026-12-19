@@ -391,7 +391,13 @@ class JobManager:
                 start_hms = _seconds_to_hms(plan["start_sec"])
                 end_hms = _seconds_to_hms(plan["end_sec"])
                 self._log(job_id, f"Clip #{idx}: {start_hms} -> {end_hms} | Hook: {plan['hook']}")
-                download_segment(source_url, start_hms, end_hms, raw_seg, sessions_dir=settings.get("sessions_dir"))
+                try:
+                    download_segment(source_url, start_hms, end_hms, raw_seg, sessions_dir=settings.get("sessions_dir"))
+                except Exception as dl_exc:
+                    if created_ids:
+                        self._log(job_id, f"⚠ Clip #{idx} download skipped ({dl_exc}). Continuing with remaining clips...")
+                        continue
+                    raise
 
                 # EXACT VOICE-SYNCED TRANSCRIPTION (millisecond word_timestamps on the actual cut clip!)
                 clip_dur = max(10.0, float(plan["end_sec"]) - float(plan["start_sec"]))
