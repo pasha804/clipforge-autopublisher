@@ -163,7 +163,24 @@ def create_app(data_root: Path | str | None = None, start_scheduler: bool = True
     def health():
         return {"status": "ok", "version": "2.1.0", "data_root": str(storage.data_root)}
 
-    # --- Commercial Licensing ---
+    # --- Commercial Licensing (Hard Gate!) ---
+    def _require_valid_license() -> dict:
+        machine_id = get_machine_fingerprint()
+        saved = storage.load_license()
+        saved_key = str(saved.get("license_key", "")).strip()
+        if saved_key:
+            ok, info = verify_license_key(saved_key, machine_id=machine_id)
+            if ok:
+                return info
+            raise HTTPException(
+                status_code=403,
+                detail=f"License inactive: {info.get('reason', 'Invalid or expired key')} Send Machine-ID {machine_id} to seller to renew.",
+            )
+        raise HTTPException(
+            status_code=403,
+            detail=f"License key required to unlock ClipForge Studio. Send Machine-ID {machine_id} to seller to get your activation key.",
+        )
+
     @app.get("/api/license/status")
     def api_license_status():
         machine_id = get_machine_fingerprint()
@@ -385,6 +402,7 @@ def create_app(data_root: Path | str | None = None, start_scheduler: bool = True
     # --- AI Viral Moment Scanner (Review Before Rendering) & Clipping Pipeline ---
     @app.post("/api/analyze")
     def api_analyze_candidates(payload: AnalyzePayload):
+        _require_valid_license()
         try:
             result = job_mgr.analyze_source_candidates(
                 source_url=payload.source_url.strip(),
@@ -399,6 +417,7 @@ def create_app(data_root: Path | str | None = None, start_scheduler: bool = True
 
     @app.post("/api/jobs")
     def api_start_job(payload: JobStartPayload):
+        _require_valid_license()
         job_id = job_mgr.start_pipeline_job(
             source_url=payload.source_url.strip(),
             template_id=payload.template_id,
@@ -450,6 +469,7 @@ def create_app(data_root: Path | str | None = None, start_scheduler: bool = True
 
     @app.post("/api/clips/{clip_id}/publish")
     def api_publish_clip(clip_id: str, payload: PublishPayload):
+        _require_valid_license()
         clip = storage.get_clip(clip_id)
         if not clip:
             raise HTTPException(status_code=404, detail="Clip not found")
@@ -459,6 +479,7 @@ def create_app(data_root: Path | str | None = None, start_scheduler: bool = True
 
     @app.post("/api/clips/{clip_id}/schedule")
     def api_schedule_clip(clip_id: str, payload: ClipSchedulePayload):
+        _require_valid_license()
         clip = storage.get_clip(clip_id)
         if not clip:
             raise HTTPException(status_code=404, detail="Clip not found")
@@ -516,6 +537,7 @@ def create_app(data_root: Path | str | None = None, start_scheduler: bool = True
 
     @app.post("/api/schedule")
     def api_create_scheduled_post(payload: ScheduleCreatePayload):
+        _require_valid_license()
         media = Path(payload.media_path.strip())
         if not media.exists():
             raise HTTPException(status_code=400, detail=f"Media file not found: {media}")
@@ -550,6 +572,7 @@ def create_app(data_root: Path | str | None = None, start_scheduler: bool = True
 
     @app.post("/api/schedule/{post_id}/run-now")
     def api_run_scheduled_post_now(post_id: str):
+        _require_valid_license()
         post = storage.get_scheduled_post(post_id)
         if not post:
             raise HTTPException(status_code=404, detail="Scheduled post not found")

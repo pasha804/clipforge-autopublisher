@@ -68,6 +68,12 @@ class TestEndToEndPipeline(unittest.TestCase):
             app = create_app(data_root=tmp_path / "data")
             client = TestClient(app)
 
+            from clipforge.studio.licensing import generate_license_key, get_machine_fingerprint
+
+            # Activate valid license before calling protected /api/jobs endpoint
+            lic_key = generate_license_key("E2ETest", machine_id=get_machine_fingerprint(), tier="PRO", days_valid=1, version=3)
+            self.assertEqual(client.post("/api/license/activate", json={"license_key": lic_key}).status_code, 200)
+
             client.post(
                 "/api/settings",
                 json={

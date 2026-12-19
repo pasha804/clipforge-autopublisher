@@ -23,7 +23,7 @@ from clipforge.publisher.session_manager import (
     has_authenticated_cookies,
     is_platform_connected,
 )
-from clipforge.studio.licensing import generate_license_key, verify_license_key
+from clipforge.studio.licensing import generate_license_key, get_machine_fingerprint, verify_license_key
 from clipforge.studio.server import create_app
 
 
@@ -318,6 +318,18 @@ class TestClipForgeV3Upgrades(unittest.TestCase):
                     "thumbnail_path": str(vid),
                 }
             )
+            # Without license -> MUST block with HTTP 403!
+            r_locked = client.post(
+                "/api/clips/job_x_c01/schedule",
+                json={"platforms": ["youtube", "tiktok"], "schedule_mode": "daily_slot"},
+            )
+            self.assertEqual(r_locked.status_code, 403)
+
+            # Activate valid license -> MUST unlock immediately!
+            mid = get_machine_fingerprint()
+            valid_key = generate_license_key("TestUser", machine_id=mid, tier="TRIAL1D", days_valid=1, version=3)
+            self.assertEqual(client.post("/api/license/activate", json={"license_key": valid_key}).status_code, 200)
+
             r = client.post(
                 "/api/clips/job_x_c01/schedule",
                 json={"platforms": ["youtube", "tiktok"], "schedule_mode": "daily_slot"},
@@ -503,7 +515,10 @@ class TestClipForgeV3Upgrades(unittest.TestCase):
 
     def test_seller_keygen_supports_one_day_trial_key_and_expiry(self):
         from datetime import date, timedelta
-        from tools.keygen_studio import create_keygen_app
+        tools_dir = str(Path(__file__).resolve().parents[1] / "tools")
+        if tools_dir not in sys.path:
+            sys.path.insert(0, tools_dir)
+        from keygen_studio import create_keygen_app
 
         with tempfile.TemporaryDirectory() as tmp:
             app = create_keygen_app(data_dir=tmp)
@@ -539,6 +554,29 @@ class TestClipForgeV3Upgrades(unittest.TestCase):
             )
             self.assertFalse(ok_later)
             self.assertTrue(info_later.get("expired"))
+
+    def test_instagram_and_facebook_auth_and_emoji_caption_guards(self):
+        from clipforge.publisher.instagram_reels import _is_logged_out as ig_out
+        from clipforge.publisher.facebook_reels import _is_fb_logged_out as fb_out
+
+        class _P:
+            def __init__(self, url):
+                self.url = url
+
+            def locator(self, _sel):
+                class _L:
+                    def count(self):
+                        return 0
+
+                return _L()
+
+        self.assertTrue(ig_out(_P("https://www.instagram.com/accounts/login/")))
+        self.assertTrue(ig_out(_P("https://www.instagram.com/challenge/123")))
+        self.assertFalse(ig_out(_P("https://www.instagram.com/")))
+
+        self.assertTrue(fb_out(_P("https://www.facebook.com/login.php")))
+        self.assertTrue(fb_out(_P("https://www.facebook.com/checkpoint/999")))
+        self.assertFalse(fb_out(_P("https://www.facebook.com/")))
 
 
 if __name__ == "__main__":

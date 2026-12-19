@@ -473,12 +473,12 @@
 </head>
 <body>
 
-<!-- 4-Step Commercial Guided Onboarding Wizard -->
+<!-- 4-Step Commercial Guided Onboarding Wizard (Hard-Locked Until Valid License!) -->
 <div id="onboarding-modal" class="modal-backdrop">
   <div class="modal-card" style="max-width:680px;">
     <div style="display:flex; justify-content:space-between; align-items:center;">
       <div style="font-size:11px; color:var(--amber); font-weight:800; letter-spacing:1.2px; text-transform:uppercase;">Commercial Guided Setup · ClipForge Studio v3.1</div>
-      <button class="btn btn-secondary btn-sm" onclick="closeOnboardingModal()">Skip</button>
+      <button id="wiz-skip-btn" class="btn btn-secondary btn-sm" style="display:none;" onclick="closeOnboardingModal()">Close</button>
     </div>
     <h2 style="font-size:21px; margin-top:4px;">Setup Your Automated Clipping Studio</h2>
     <div class="wiz-steps">
@@ -490,7 +490,7 @@
 
     <!-- Step 1: License -->
     <div id="wiz-pane-1">
-      <p style="font-size:13px; color:var(--muted); margin-bottom:12px;">Activate your personal PC license key (CF3/CF2) or continue in Trial mode.</p>
+      <p id="modal-lic-lead" style="font-size:13px; color:var(--muted); margin-bottom:12px;">Send your <strong>PC Machine-ID</strong> below to the seller to receive your 1-Day Trial, Monthly, or Lifetime activation key (CF3/CF2).</p>
       <div style="padding:14px; background:var(--bg); border:1px solid var(--border); border-radius:8px;">
         <label>Your PC Machine-ID (Send to seller for your key)</label>
         <div style="display:flex; gap:10px; align-items:center;">
@@ -501,13 +501,13 @@
           <label>Enter License Key (CF3-... or CF2-...)</label>
           <div style="display:flex; gap:8px;">
             <input type="text" id="modal-license-key" placeholder="CF3-PRO-BUYER-MACHINE-LIFE-SIGNATURE">
-            <button class="btn btn-emerald" onclick="activateLicenseFrom('modal')">Activate</button>
+            <button class="btn btn-emerald" onclick="activateLicenseFrom('modal')">Unlock App</button>
           </div>
           <div id="modal-lic-msg" class="inline-msg"></div>
         </div>
       </div>
       <div style="display:flex; justify-content:flex-end; margin-top:16px;">
-        <button class="btn" onclick="goWizStep(2)">Next: Add AI API Keys →</button>
+        <button id="wiz-step1-next" class="btn" disabled style="opacity:0.45;" onclick="goWizStep(2)">🔒 Activate License to Continue →</button>
       </div>
     </div>
 
@@ -963,7 +963,13 @@ let currentMachineId = '';
 let settingsLoaded = false;
 let autoSaveTimer = null;
 
+let isLicenseActivated = false;
+
 function switchTab(id, btn) {
+  if (!isLicenseActivated && id !== 'settings') {
+    openOnboardingWizard();
+    return;
+  }
   if (autoSaveTimer) {
     clearTimeout(autoSaveTimer);
     autoSaveTimer = null;
@@ -1140,27 +1146,40 @@ async function loadLicenseStatus(openModalIfUnactivated = false) {
   const res = await fetch('/api/license/status');
   const data = await res.json();
   currentMachineId = data.machine_id || '';
+  isLicenseActivated = Boolean(data.activated);
   document.getElementById('modal-machine-id').textContent = currentMachineId;
   document.getElementById('set-machine-id').textContent = currentMachineId;
 
   const pill = document.getElementById('sidebar-lic-pill');
   const pillText = document.getElementById('sidebar-lic-text');
   const setStatus = document.getElementById('set-lic-status');
+  const skipBtn = document.getElementById('wiz-skip-btn');
+  const nextBtn = document.getElementById('wiz-step1-next');
 
   if (data.activated) {
     pill.className = 'lic-pill active';
+    const expNote = data.expires_at && data.expires_at !== 'LIFETIME' ? ` (until ${data.expires_at})` : '';
     pillText.textContent = `${data.tier} · ${data.customer}`;
-    setStatus.innerHTML = `<span style="color:#34D399; font-weight:700;">✓ Activated (${data.tier} — ${data.customer})</span> · Key ${data.license_key_masked}`;
+    setStatus.innerHTML = `<span style="color:#34D399; font-weight:700;">✓ Activated (${data.tier} — ${data.customer}${expNote})</span> · Key ${data.license_key_masked}`;
+    if (skipBtn) skipBtn.style.display = 'inline-flex';
+    if (nextBtn) {
+      nextBtn.disabled = false;
+      nextBtn.style.opacity = '1';
+      nextBtn.textContent = 'Next: Add AI API Keys →';
+    }
   } else {
     pill.className = 'lic-pill trial';
-    pillText.textContent = 'Activate License';
-    setStatus.innerHTML = `<span style="color:var(--amber);">Trial Mode</span> — Enter your personal CF2 license key to unlock commercial status.`;
+    pillText.textContent = 'Locked — Activate Key';
+    setStatus.innerHTML = `<span style="color:#F87171; font-weight:700;">🔒 Activation Required</span> — Send Machine-ID <strong>${currentMachineId}</strong> to seller to receive your CF3 license key.`;
+    if (skipBtn) skipBtn.style.display = 'none';
+    if (nextBtn) {
+      nextBtn.disabled = true;
+      nextBtn.style.opacity = '0.45';
+      nextBtn.textContent = '🔒 Activate License to Continue →';
+    }
     if (openModalIfUnactivated) {
-      // Only open automatically if onboarding not dismissed in session
-      if (!sessionStorage.getItem('cf_wizard_seen')) {
-        sessionStorage.setItem('cf_wizard_seen', '1');
-        document.getElementById('onboarding-modal').classList.add('open');
-      }
+      goWizStep(1);
+      document.getElementById('onboarding-modal').classList.add('open');
     }
   }
 }
@@ -1181,9 +1200,9 @@ async function activateLicenseFrom(source) {
   const data = await res.json();
   if (res.ok && data.activated) {
     msgEl.style.color = '#34D399';
-    msgEl.textContent = `✓ ${data.message} (${data.tier} — ${data.customer})`;
+    msgEl.textContent = `✓ Unlocked! ${data.tier} — ${data.customer} (Valid until: ${data.expires_at || 'LIFETIME'})`;
     await loadLicenseStatus(false);
-    if (source === 'modal') setTimeout(closeOnboardingModal, 1100);
+    if (source === 'modal') setTimeout(() => goWizStep(2), 900);
   } else {
     msgEl.style.color = '#F87171';
     msgEl.textContent = '✗ ' + (data.detail || 'Invalid license key.');
@@ -1579,6 +1598,14 @@ async function startPipeline(useScannedSelection = false) {
     })
   });
   const data = await res.json();
+  if (!res.ok) {
+    document.getElementById('job-stage').textContent = 'Locked / Error';
+    document.getElementById('job-logs').textContent = '✗ ' + (data.detail || 'Could not start job');
+    btn.disabled = false;
+    if (btnPick) btnPick.disabled = false;
+    if (res.status === 403) loadLicenseStatus(true);
+    return;
+  }
   activeJobId = data.job_id;
   if (jobPoller) clearInterval(jobPoller);
   jobPoller = setInterval(pollJob, 1500);
