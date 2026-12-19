@@ -38,6 +38,7 @@ PLATFORMS = {
     },
     "youtube": {
         "url": "https://studio.youtube.com",
+        "login_url": "https://accounts.google.com/ServiceLogin?service=youtube&continue=https%3A%2F%2Fstudio.youtube.com%2F",
         "verify_url": "https://studio.youtube.com",
         "name": "YouTube Studio",
         "auth_cookies": {"SID", "SAPISID", "__Secure-3PSID", "__Secure-1PSID", "HSID", "LOGIN_INFO"},
@@ -118,6 +119,64 @@ def get_account_metadata(sessions_root: Path | str, platform_key: str) -> dict:
     return {}
 
 
+YOUTUBE_CREATOR_ENDPOINTS = (
+    "/youtubei/v1/creator/get_channel_dashboard",
+    "/youtubei/v1/creator/get_creator_channels",
+    "/youtubei/v1/creator/get_creator_videos",
+    "/youtubei/v1/creator/get_creator_communications",
+    "/youtubei/v1/browse",
+)
+
+
+class YouTubeAuthTracker:
+    """Strictly tracks authenticated YouTube Studio creator API health (ignores unauthenticated telemetry 200s)."""
+
+    def __init__(self) -> None:
+        self.got_401: bool = False
+        self.creator_200_seen: bool = False
+        self.last_status: int | None = None
+        self.last_endpoint: str = ""
+
+    @staticmethod
+    def is_creator_endpoint(url: str) -> bool:
+        low = (url or "").lower()
+        if "studio.youtube.com" not in low:
+            return False
+        return any(ep in low for ep in YOUTUBE_CREATOR_ENDPOINTS)
+
+    def record_response(self, url: str, status: int) -> None:
+        if not self.is_creator_endpoint(url):
+            return
+        self.last_status = status
+        self.last_endpoint = url.split("?")[0]
+        if status in (401, 403):
+            self.got_401 = True
+            self.creator_200_seen = False
+        elif status == 200:
+            self.creator_200_seen = True
+            # Clear a prior 401 only when a real dashboard/channel/video creator endpoint succeeds
+            if any(
+                ep in (url or "").lower()
+                for ep in ("get_channel_dashboard", "get_creator_channels", "get_creator_videos")
+            ):
+                self.got_401 = False
+
+    def reset_for_navigation(self) -> None:
+        self.got_401 = False
+        self.creator_200_seen = False
+
+    def is_dashboard_verified(self, current_url: str, body_text: str = "") -> bool:
+        url_low = (current_url or "").lower()
+        if "studio.youtube.com" not in url_low:
+            return False
+        if any(m in url_low for m in ("accounts.google.com", "servicelogin", "signin")):
+            return False
+        body_low = (body_text or "").lower()
+        if "oops, something went wrong" in body_low or "you must be signed in" in body_low:
+            return False
+        return self.creator_200_seen and not self.got_401
+
+
 def disconnect_account(sessions_root: Path | str, platform_key: str) -> bool:
     """Clear saved browser session, storage state, and auth verification metadata for a platform."""
     if platform_key not in PLATFORMS:
@@ -127,11 +186,18 @@ def disconnect_account(sessions_root: Path | str, platform_key: str) -> bool:
     for fname in (f"{platform_key}_state.json", f"{platform_key}_auth.json"):
         fp = root / fname
         if fp.exists():
-            fp.unlink()
-            removed = True
+            try:
+                fp.unlink()
+                removed = True
+            except Exception:
+                pass
     profile_dir = root / platform_key
     if profile_dir.exists():
-        shutil.rmtree(profile_dir, ignore_errors=True)
+        for _ in range(3):
+            shutil.rmtree(profile_dir, ignore_errors=True)
+            if not profile_dir.exists():
+                break
+            time.sleep(0.4)
         removed = True
     return removed
 
@@ -196,9 +262,12 @@ def launch_persistent_browser(
         "user_data_dir": str(user_data_dir),
         "headless": effective_headless,
         "viewport": {"width": 1366, "height": 900} if (headless or use_offscreen_real) else None,
-        "ignore_default_args": ["--enable-automation"],
+        "ignore_default_args": ["--enable-automation", "--no-sandbox"],
         "args": args,
     }
+    if os.name == "nt":
+        # Keep Chrome's native sandbox enabled on Windows so Google never flags `--no-sandbox`
+        kwargs["chromium_sandbox"] = True
     if effective_headless:
         kwargs["user_agent"] = (
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -222,6 +291,16 @@ def launch_persistent_browser(
             return playwright_instance.chromium.launch_persistent_context(**call_kwargs)
         except Exception as exc:
             last_err = exc
+            if "chromium_sandbox" in kwargs:
+                try:
+                    fallback_kwargs = dict(kwargs)
+                    fallback_kwargs.pop("chromium_sandbox", None)
+                    fallback_kwargs["ignore_default_args"] = ["--enable-automation"]
+                    if ch:
+                        fallback_kwargs["channel"] = ch
+                    return playwright_instance.chromium.launch_persistent_context(**fallback_kwargs)
+                except Exception as exc2:
+                    last_err = exc2
             continue
     raise RuntimeError(
         f"Unable to launch Chrome/Edge browser context ({last_err}). "
@@ -252,11 +331,11 @@ def connect_account(
     browser_channel: str = "auto",
     wait_seconds: int = 300,
     status_cb: Callable[[str, str], None] | None = None,
+    reset_profile: bool = False,
 ) -> Path:
-    """Launch an interactive stealth browser for permanent one-time login with live cookie capture."""
+    """Launch an interactive stealth browser for permanent one-time login with live verified cookie capture."""
     info = PLATFORMS[platform_key]
     root = Path(sessions_root)
-    session_dir = get_session_dir(root, platform_key)
     state_file = root / f"{platform_key}_state.json"
 
     def emit(state: str, detail: str) -> None:
@@ -266,8 +345,21 @@ def connect_account(
             except Exception:
                 pass
 
+    # Auto-wipe stale/corrupted browser profile whenever user requests Reset OR account is currently disconnected/expired!
+    already_connected = is_platform_connected(root, platform_key)
+    did_reset = False
+    if reset_profile or not already_connected:
+        profile_dir = root / platform_key
+        if profile_dir.exists() or state_file.exists() or (root / f"{platform_key}_auth.json").exists():
+            emit("opening_browser", f"Clearing old {info['name']} browser session for a clean fresh login...")
+            disconnect_account(root, platform_key)
+            did_reset = True
+
+    session_dir = get_session_dir(root, platform_key)
+    target_url = info.get("login_url", info["url"]) if (did_reset or not already_connected) else info["url"]
+
     sync_pw, engine_name = get_sync_playwright()
-    emit("opening_browser", f"Opening stealth browser ({engine_name}) for {info['name']}...")
+    emit("opening_browser", f"Opening clean Chrome ({engine_name}) for {info['name']}...")
 
     logged_in = False
     last_cookie_count = 0
@@ -282,48 +374,68 @@ def connect_account(
 
             context.on("close", _on_close)
             page = context.pages[0] if context.pages else context.new_page()
-            yt_auth_401 = {"hit": False}
+            yt_tracker = YouTubeAuthTracker()
 
             def _on_resp(resp):
-                if platform_key == "youtube" and "studio.youtube.com/youtubei/v1/" in resp.url:
-                    if resp.status == 401:
-                        yt_auth_401["hit"] = True
-                    elif resp.status == 200:
-                        yt_auth_401["hit"] = False
+                if platform_key == "youtube":
+                    yt_tracker.record_response(resp.url, resp.status)
+
+            def _on_nav(frame):
+                if platform_key == "youtube" and frame == page.main_frame:
+                    if "studio.youtube.com" in (frame.url or "").lower():
+                        yt_tracker.reset_for_navigation()
 
             page.on("response", _on_resp)
+            page.on("framenavigated", _on_nav)
             try:
                 page.bring_to_front()
             except Exception:
                 pass
             try:
-                page.goto(info["url"], wait_until="domcontentloaded", timeout=60000)
+                page.goto(target_url, wait_until="domcontentloaded", timeout=60000)
             except Exception:
                 pass
 
             emit(
                 "waiting_for_login",
-                f"Browser opened for {info['name']}. Sign in completely and wait for your dashboard to load, then close the browser window.",
+                f"Browser opened for {info['name']}. Sign in completely and wait for your dashboard to fully load, then close Chrome.",
             )
 
             if wait_seconds > 0:
                 deadline = time.time() + wait_seconds
+                warned_401 = False
                 while not closed_flag["closed"] and time.time() < deadline:
-                    time.sleep(4.0)
+                    time.sleep(3.5)
                     if closed_flag["closed"]:
                         break
                     try:
                         if not context.pages:
                             break
+                        cur_page = context.pages[0]
                         cur_cookies = context.cookies()
                         last_cookie_count = len(cur_cookies)
                         cookies_ok = has_authenticated_cookies({"cookies": cur_cookies}, platform_key)
 
-                        # For YouTube, wait until Studio dashboard actually loaded (NOT mid-Google OAuth!)
+                        # For YouTube, require REAL creator API HTTP 200 AND zero 'Oops, something went wrong' errors!
                         page_ready = True
                         if platform_key == "youtube":
-                            cur_url = (context.pages[0].url or "").lower()
-                            page_ready = ("studio.youtube.com/channel/" in cur_url) and (not yt_auth_401["hit"])
+                            cur_url = (cur_page.url or "").lower()
+                            try:
+                                body_text = cur_page.locator("body").inner_text(timeout=1200)
+                            except Exception:
+                                body_text = ""
+                            page_ready = yt_tracker.is_dashboard_verified(cur_url, body_text)
+                            if (yt_tracker.got_401 or "oops, something went wrong" in body_text.lower()) and not page_ready:
+                                if not warned_401:
+                                    warned_401 = True
+                                    emit(
+                                        "waiting_for_login",
+                                        "YouTube returned an expired session error (401). Please sign in again in Chrome or close Chrome and click Reset & Re-Login.",
+                                    )
+                        else:
+                            cur_url = (cur_page.url or "").lower()
+                            if any(m.lower() in cur_url for m in info["login_url_markers"]):
+                                page_ready = False
 
                         if cookies_ok and page_ready:
                             if not logged_in:
@@ -347,18 +459,22 @@ def connect_account(
                 try:
                     state_data = context.storage_state(path=str(state_file))
                     last_cookie_count = len(state_data.get("cookies") or [])
-                    logged_in = has_authenticated_cookies(state_data, platform_key)
+                    if platform_key == "youtube":
+                        cur_url = (page.url or "").lower()
+                        body_text = page.locator("body").inner_text(timeout=1500)
+                        logged_in = has_authenticated_cookies(state_data, platform_key) and yt_tracker.is_dashboard_verified(cur_url, body_text)
+                    else:
+                        logged_in = has_authenticated_cookies(state_data, platform_key)
                 except Exception:
                     pass
 
             if not closed_flag["closed"]:
-                try:
-                    state_data = context.storage_state(path=str(state_file))
-                    last_cookie_count = len(state_data.get("cookies") or [])
-                    if has_authenticated_cookies(state_data, platform_key):
-                        logged_in = True
-                except Exception:
-                    pass
+                if logged_in:
+                    try:
+                        state_data = context.storage_state(path=str(state_file))
+                        last_cookie_count = len(state_data.get("cookies") or [])
+                    except Exception:
+                        pass
                 try:
                     context.close()
                 except Exception:
@@ -367,13 +483,20 @@ def connect_account(
         emit("error", f"Browser launch failed: {exc}")
         raise
 
-    if logged_in or is_platform_connected(root, platform_key):
+    if logged_in:
         _write_auth_meta(root, platform_key, True, engine_name, last_cookie_count)
         emit("connected", f"✓ {info['name']} permanently connected and verified on this PC.")
     else:
+        # Never leave half-baked / unverified state behind as "connected"
+        _write_auth_meta(root, platform_key, False, engine_name, last_cookie_count)
+        if state_file.exists():
+            try:
+                state_file.unlink()
+            except Exception:
+                pass
         emit(
             "incomplete",
-            f"Browser closed before {info['name']} login completed. Click Connect Account and finish signing in.",
+            f"Browser closed before {info['name']} dashboard verified. Click Connect Account to sign in freshly.",
         )
     return session_dir
 
@@ -383,7 +506,7 @@ def verify_platform_session(
     platform_key: str,
     browser_channel: str = "auto",
 ) -> tuple[bool, str]:
-    """Live-test a saved platform session headlessly to confirm cookies are still active."""
+    """Live-test a saved platform session headlessly to confirm cookies and API auth are genuinely active."""
     if platform_key not in PLATFORMS:
         return False, f"Unsupported platform: {platform_key}"
     info = PLATFORMS[platform_key]
@@ -400,30 +523,50 @@ def verify_platform_session(
             ctx = launch_persistent_browser(p, session_dir, headless=True, browser_channel=browser_channel)
             try:
                 page = ctx.pages[0] if ctx.pages else ctx.new_page()
-                got_401 = {"hit": False}
+                yt_tracker = YouTubeAuthTracker()
 
                 def _chk_resp(resp):
-                    if platform_key == "youtube" and "studio.youtube.com/youtubei/v1/" in resp.url and resp.status == 401:
-                        got_401["hit"] = True
+                    if platform_key == "youtube":
+                        yt_tracker.record_response(resp.url, resp.status)
 
                 page.on("response", _chk_resp)
                 page.goto(info["verify_url"], wait_until="domcontentloaded", timeout=40000)
-                time.sleep(6 if platform_key == "youtube" else 3)
+                time.sleep(7 if platform_key == "youtube" else 3)
                 final_url = page.url.lower()
+                try:
+                    body_text = page.locator("body").inner_text(timeout=2000)
+                except Exception:
+                    body_text = ""
                 state_data = ctx.storage_state(path=str(state_file))
                 has_auth = has_authenticated_cookies(state_data, platform_key)
                 hit_login = any(m.lower() in final_url for m in info["login_url_markers"])
-                if has_auth and not hit_login and not got_401["hit"]:
+
+                if platform_key == "youtube":
+                    yt_ok = yt_tracker.is_dashboard_verified(final_url, body_text)
+                    session_valid = has_auth and not hit_login and yt_ok
+                else:
+                    session_valid = has_auth and not hit_login
+
+                if session_valid:
                     _write_auth_meta(root, platform_key, True, engine_name, len(state_data.get("cookies") or []))
                     return True, f"✓ {info['name']} session is live and active ({engine_name})."
+
                 _write_auth_meta(root, platform_key, False, engine_name, len(state_data.get("cookies") or []))
                 if state_file.exists():
                     try:
                         state_file.unlink()
                     except Exception:
                         pass
-                reason_hint = "Google returned HTTP 401 (sign-in expired)" if got_401["hit"] else "redirected to login"
-                return False, f"{info['name']} session expired ({reason_hint}). Please click Re-Login and wait for your dashboard to load."
+                if platform_key == "youtube":
+                    if yt_tracker.got_401 or "oops, something went wrong" in body_text.lower():
+                        reason_hint = "Google returned HTTP 401 ('Oops, something went wrong' — sign-in expired)"
+                    elif hit_login:
+                        reason_hint = "redirected to Google Sign-In"
+                    else:
+                        reason_hint = "YouTube Studio dashboard API did not verify"
+                else:
+                    reason_hint = "redirected to login"
+                return False, f"{info['name']} session expired ({reason_hint}). Click Connect Account (auto-resets browser profile) and sign in freshly."
             finally:
                 try:
                     ctx.close()

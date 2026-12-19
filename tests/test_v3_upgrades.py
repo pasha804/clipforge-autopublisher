@@ -326,6 +326,111 @@ class TestClipForgeV3Upgrades(unittest.TestCase):
             self.assertEqual(r.json()["post"]["clip_id"], "job_x_c01")
             self.assertEqual(r.json()["post"]["status"], "pending")
 
+    def test_youtube_auth_tracker_ignores_telemetry_200_and_catches_401_oops(self):
+        from clipforge.publisher.session_manager import YouTubeAuthTracker
+
+        tr = YouTubeAuthTracker()
+        # Simulate exact real-world zombie 401 session trace from YouTube Studio
+        tr.record_response("https://studio.youtube.com/youtubei/v1/creator/get_channel_dashboard?alt=json", 401)
+        tr.record_response("https://studio.youtube.com/youtubei/v1/att/get?alt=json", 200)
+        tr.record_response("https://studio.youtube.com/youtubei/v1/notification/get_unseen_count", 200)
+        tr.record_response("https://studio.youtube.com/youtubei/v1/log_event", 200)
+        tr.record_response("https://studio.youtube.com/youtubei/v1/get_survey", 200)
+
+        self.assertTrue(tr.got_401)
+        self.assertFalse(tr.creator_200_seen)
+        self.assertFalse(
+            tr.is_dashboard_verified(
+                "https://studio.youtube.com/channel/UC12345",
+                "Channel dashboard Oops, something went wrong. Retry",
+            )
+        )
+
+        # Even after navigation + real creator 200, "Oops, something went wrong" in DOM must still fail
+        tr.reset_for_navigation()
+        tr.record_response("https://studio.youtube.com/youtubei/v1/creator/get_channel_dashboard?alt=json", 200)
+        self.assertFalse(
+            tr.is_dashboard_verified(
+                "https://studio.youtube.com/channel/UC12345",
+                "Channel dashboard Oops, something went wrong.",
+            )
+        )
+
+        # Genuine dashboard 200 + clean Studio DOM must verify True
+        self.assertTrue(
+            tr.is_dashboard_verified(
+                "https://studio.youtube.com/channel/UC12345",
+                "Channel dashboard · Channel analytics · Latest video performance",
+            )
+        )
+
+    def test_connect_account_auto_resets_corrupted_profile_and_uses_youtube_login_url(self):
+        from unittest import mock
+        from clipforge.publisher import session_manager as sm
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            # Create a stale/corrupted youtube profile dir with NO valid state file
+            stale_marker = root / "youtube" / "Default" / "stale_corrupt.bin"
+            stale_marker.parent.mkdir(parents=True, exist_ok=True)
+            stale_marker.write_bytes(b"corrupt_401_cookies")
+
+            visited_urls: list[str] = []
+
+            class _FakePage:
+                url = "https://accounts.google.com/v3/signin/identifier"
+                main_frame = object()
+
+                def on(self, *_a, **_kw):
+                    pass
+
+                def bring_to_front(self):
+                    pass
+
+                def goto(self, url, **_kw):
+                    visited_urls.append(url)
+
+            class _FakeContext:
+                def __init__(self):
+                    self.pages = [_FakePage()]
+                    self._close_cb = None
+
+                def on(self, evt, cb):
+                    if evt == "close":
+                        self._close_cb = cb
+
+                def cookies(self):
+                    return []
+
+                def close(self):
+                    if self._close_cb:
+                        self._close_cb()
+
+            class _FakePW:
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *_a):
+                    return False
+
+            statuses: list[tuple[str, str]] = []
+            with mock.patch.object(sm, "get_sync_playwright", return_value=(lambda: _FakePW(), "patchright")):
+                with mock.patch.object(sm, "launch_persistent_browser", return_value=_FakeContext()):
+                    sm.connect_account(
+                        root,
+                        "youtube",
+                        wait_seconds=1,
+                        status_cb=lambda s, d: statuses.append((s, d)),
+                    )
+
+            # Corrupted stale file must have been wiped automatically before browser opened!
+            self.assertFalse(stale_marker.exists())
+            # Must navigate straight to Google ServiceLogin -> studio.youtube.com
+            self.assertTrue(visited_urls and "accounts.google.com/ServiceLogin" in visited_urls[0])
+            # Because user didn't finish login, must NOT be marked connected!
+            self.assertFalse(sm.is_platform_connected(root, "youtube"))
+            self.assertEqual(statuses[-1][0], "incomplete")
+
 
 if __name__ == "__main__":
     unittest.main()

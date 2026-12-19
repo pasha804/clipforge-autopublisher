@@ -320,7 +320,7 @@ def create_app(data_root: Path | str | None = None, start_scheduler: bool = True
         return st
 
     @app.post("/api/accounts/connect/{platform_key}")
-    def api_connect_account(platform_key: str):
+    def api_connect_account(platform_key: str, reset: bool = False):
         if platform_key not in PLATFORMS:
             raise HTTPException(status_code=400, detail="Unsupported platform")
         with connect_lock:
@@ -333,7 +333,11 @@ def create_app(data_root: Path | str | None = None, start_scheduler: bool = True
                     "message": f"Browser is already open for {PLATFORMS[platform_key]['name']}. Finish signing in and close it.",
                 }
         settings = storage.load_settings()
-        _set_connect_state(platform_key, "opening_browser", f"Starting stealth browser for {PLATFORMS[platform_key]['name']}...")
+        _set_connect_state(
+            platform_key,
+            "opening_browser",
+            f"Resetting & starting clean browser for {PLATFORMS[platform_key]['name']}..." if reset else f"Starting clean browser for {PLATFORMS[platform_key]['name']}...",
+        )
 
         def _worker():
             try:
@@ -343,6 +347,7 @@ def create_app(data_root: Path | str | None = None, start_scheduler: bool = True
                     settings.get("browser_channel", "auto"),
                     300,
                     status_cb=lambda s, d: _set_connect_state(platform_key, s, d),
+                    reset_profile=reset,
                 )
             except Exception as exc:
                 _set_connect_state(platform_key, "error", f"Could not open browser: {exc}")
@@ -352,7 +357,7 @@ def create_app(data_root: Path | str | None = None, start_scheduler: bool = True
             "started": True,
             "platform": platform_key,
             "state": "opening_browser",
-            "message": f"Opening stealth Chrome/Edge for {PLATFORMS[platform_key]['name']}. Sign in once, then close the browser window.",
+            "message": f"Opening clean Chrome/Edge for {PLATFORMS[platform_key]['name']}. Sign in completely and wait for your dashboard to load, then close Chrome.",
         }
 
     @app.post("/api/accounts/verify/{platform_key}")

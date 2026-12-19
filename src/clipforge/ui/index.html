@@ -1343,8 +1343,10 @@ async function loadAccounts() {
     card.className = 'acc-card';
     const busy = ['opening_browser', 'waiting_for_login', 'login_detected'].includes(a.connect_state);
     const verifiedNote = a.verified_at ? ` · Verified ${a.verified_at}` : '';
-    const detailHtml = a.connect_detail
-      ? `<div id="acc-msg-${a.id}" style="font-size:11.5px; margin-top:5px; color:${a.connect_state === 'error' ? '#F87171' : (a.connect_state === 'login_detected' || a.connect_state === 'connected' ? '#34D399' : 'var(--amber)')};">${a.connect_detail}</div>`
+    const hideStaleSuccess = (!a.connected && (a.connect_state === 'login_detected' || a.connect_state === 'connected'));
+    const shownDetail = hideStaleSuccess ? '' : (a.connect_detail || '');
+    const detailHtml = shownDetail
+      ? `<div id="acc-msg-${a.id}" style="font-size:11.5px; margin-top:5px; color:${a.connect_state === 'error' || a.connect_state === 'incomplete' ? '#F87171' : (a.connect_state === 'login_detected' || a.connect_state === 'connected' ? '#34D399' : 'var(--amber)')};">${shownDetail}</div>`
       : `<div id="acc-msg-${a.id}" style="font-size:11.5px; margin-top:5px; color:var(--muted);"></div>`;
     card.innerHTML = `
       <div>
@@ -1355,22 +1357,29 @@ async function loadAccounts() {
         ${detailHtml}
       </div>
       <div style="display:flex; gap:8px; flex-wrap:wrap;">
-        <button class="btn ${a.connected ? 'btn-secondary' : ''} btn-sm" ${busy ? 'disabled' : ''} onclick="connectPlatform('${a.id}')">
-          ${busy ? 'Browser Open...' : (a.connected ? 'Re-Login' : 'Connect Account')}
+        <button class="btn ${a.connected ? 'btn-secondary' : ''} btn-sm" ${busy ? 'disabled' : ''} onclick="connectPlatform('${a.id}', ${a.connected ? 'true' : 'false'})">
+          ${busy ? 'Browser Open...' : (a.connected ? 'Reset & Re-Login' : 'Connect Account')}
         </button>
         ${a.connected ? `<button class="btn btn-secondary btn-sm" onclick="verifyPlatform('${a.id}')">Test Login</button>` : ''}
         ${a.connected ? `<button class="btn btn-danger btn-sm" onclick="disconnectPlatform('${a.id}')">Logout</button>` : ''}
       </div>`;
     grid.appendChild(card);
   });
+  const accPills = document.getElementById('prof-acc-pills');
+  if (accPills) {
+    accPills.innerHTML = (data.accounts || []).map(a =>
+      `<span class="plat-pill ${a.connected ? 'ok' : ''}">${a.name.replace(' Studio', '')}: ${a.connected ? 'Connected ✓' : 'Off'}</span>`
+    ).join('');
+  }
 }
 
 const activeAccountPolls = {};
 
-async function connectPlatform(key) {
+async function connectPlatform(key, resetProfile = false) {
   const msgEl = document.getElementById('acc-msg-' + key);
-  if (msgEl) { msgEl.style.color = 'var(--amber)'; msgEl.textContent = 'Opening stealth Chrome/Edge...'; }
-  const res = await fetch('/api/accounts/connect/' + key, { method: 'POST' });
+  if (msgEl) { msgEl.style.color = 'var(--amber)'; msgEl.textContent = resetProfile ? 'Resetting browser session & opening clean Chrome...' : 'Opening clean Chrome/Edge...'; }
+  const url = '/api/accounts/connect/' + key + (resetProfile ? '?reset=true' : '');
+  const res = await fetch(url, { method: 'POST' });
   const data = await res.json();
   if (msgEl) { msgEl.textContent = data.message || 'Browser opening...'; }
   if (activeAccountPolls[key]) clearInterval(activeAccountPolls[key]);

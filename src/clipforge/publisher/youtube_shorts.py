@@ -102,6 +102,16 @@ def publish_youtube_short(
                         "YouTube Studio session expired (HTTP 401) — click Re-Login in Tab 4 (Social Accounts) "
                         "and wait until your Channel Dashboard fully loads before closing Chrome."
                     )
+                try:
+                    body_low = page.locator("body").inner_text(timeout=500).lower()
+                    if "oops, something went wrong" in body_low or "you must be signed in" in body_low:
+                        raise RuntimeError(
+                            "YouTube Studio session expired ('Oops, something went wrong') — click Reset & Re-Login in Tab 4 (Social Accounts)."
+                        )
+                except RuntimeError:
+                    raise
+                except Exception:
+                    pass
                 _dismiss_studio_modals(page)
                 try:
                     if page.locator("#upload-icon, #create-icon, [aria-label='Create'], ytcp-button:has-text('Create')").count() > 0:
