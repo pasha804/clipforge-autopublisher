@@ -6,6 +6,8 @@ import re
 import shutil
 import subprocess
 import sys
+import time
+from typing import Callable
 
 
 TIMESTAMP_COMMENT_RE = re.compile(r"(\d{1,2}:\d{2}(?::\d{2})?)")
@@ -57,12 +59,17 @@ def export_youtube_netscape_cookies(sessions_dir: Path | str | None) -> Path | N
         return None
 
 
-def _run_ytdlp_with_resilience(base_opts: dict, action_fn, sessions_dir: Path | str | None = None):
-    """Run yt_dlp with automatic connected-YouTube cookie auth + safe multi-client & format fallback."""
+def _run_ytdlp_with_resilience(
+    base_opts: dict,
+    action_fn,
+    sessions_dir: Path | str | None = None,
+    progress_cb: Callable[[str], None] | None = None,
+):
+    """Run yt_dlp with fast connected-YouTube cookie auth + safe multi-client & format fallback."""
     import yt_dlp
 
     cookie_path = export_youtube_netscape_cookies(sessions_dir)
-    attempts: list[dict] = []
+    attempts: list[tuple[str, dict]] = []
 
     def _clone(extra: dict | None = None, use_cookies: bool = False) -> dict:
         opt = dict(base_opts)
@@ -81,52 +88,49 @@ def _run_ytdlp_with_resilience(base_opts: dict, action_fn, sessions_dir: Path | 
             opt["cookiefile"] = str(cookie_path)
         return opt
 
-    # 1. Default client (best HLS + HTTPS quality) with cookies if connected
+    # Keep attempts crisp & fast (max 3 smart tiers so slow networks never stall silently for 10+ mins!)
     if cookie_path and cookie_path.exists():
-        attempts.append(_clone(use_cookies=True))
+        attempts.append(("default+cookies", _clone(use_cookies=True)))
 
-    # 2. Default client without cookies (avoids stale/restricted cookie format mismatch)
-    attempts.append(_clone(use_cookies=False))
-
-    # 3. Safe progressive/universal format ladder on default client (handles videos lacking MP4+M4A DASH pairs)
-    if "format" in base_opts:
-        attempts.append(
-            _clone(
-                extra={"format": "bv*+ba/best[ext=mp4]/best/18", "format_sort": ["res:1080", "ext:mp4:m4a"]},
-                use_cookies=False,
-            )
-        )
-
-    # 4. Android VR + iOS + Web client fallback (far more reliable than deprecated tv_embedded!)
     attempts.append(
-        _clone(
-            extra={
-                "extractor_args": {"youtube": {"player_client": ["android_vr", "ios", "web"]}},
-                **({"format": "bv*+ba/best[ext=mp4]/best/18"} if "format" in base_opts else {}),
-            },
-            use_cookies=False,
+        (
+            "default+universal-format",
+            _clone(
+                extra={"format": "bv*+ba/best[ext=mp4]/best/18", "format_sort": ["res:720", "ext:mp4:m4a"]}
+                if "format" in base_opts
+                else None,
+                use_cookies=False,
+            ),
         )
     )
-    if cookie_path and cookie_path.exists():
-        attempts.append(
+
+    attempts.append(
+        (
+            "android_vr+ios-mp4",
             _clone(
                 extra={
                     "extractor_args": {"youtube": {"player_client": ["android_vr", "ios", "web"]}},
-                    **({"format": "bv*+ba/best[ext=mp4]/best/18"} if "format" in base_opts else {}),
+                    **({"format": "best[ext=mp4]/bv*+ba/best/18"} if "format" in base_opts else {}),
                 },
-                use_cookies=True,
-            )
+                use_cookies=False,
+            ),
         )
+    )
 
     errors: list[str] = []
     last_exc: Exception | None = None
-    for opts in attempts:
+    for idx, (label, opts) in enumerate(attempts, start=1):
         try:
+            if progress_cb and idx > 1:
+                progress_cb(f"Retrying YouTube stream via {label} (attempt {idx}/{len(attempts)})...")
             with yt_dlp.YoutubeDL(opts) as ydl:
                 return action_fn(ydl)
         except Exception as exc:
             last_exc = exc
             errors.append(str(exc))
+            if progress_cb and idx < len(attempts):
+                short_err = str(exc).splitlines()[-1][:90]
+                progress_cb(f"Attempt {idx} failed ({short_err}); switching fallback...")
             continue
 
     combined = " | ".join(errors).lower()
@@ -259,6 +263,8 @@ def download_segment(
     end_ts: str,
     output_file: Path | str,
     sessions_dir: Path | str | None = None,
+    progress_cb: Callable[[str], None] | None = None,
+    source_duration_sec: float = 0.0,
 ) -> Path:
     """Download only the exact [start_ts, end_ts] range from a YouTube URL or slice a local MP4."""
     out_path = Path(output_file)
@@ -339,7 +345,31 @@ def download_segment(
     # Reuse cached full source video if an earlier segment triggered full-source fallback
     cached_full = out_path.parent / "_source_cache.mp4"
     if cached_full.exists() and cached_full.stat().st_size > 10000:
+        if progress_cb:
+            progress_cb(f"Slicing [{start_ts} -> {end_ts}] from cached source video...")
         return _slice_local_mp4(cached_full)
+
+    # Throttled yt_dlp progress hook so UI NEVER looks frozen during slow downloads!
+    hook_state = {"last_ts": 0.0}
+
+    def _yt_hook(d: dict) -> None:
+        if not progress_cb:
+            return
+        now = time.time()
+        status = d.get("status")
+        if status == "downloading" and (now - hook_state["last_ts"]) >= 2.5:
+            hook_state["last_ts"] = now
+            pct = str(d.get("_percent_str") or "").strip()
+            spd = str(d.get("_speed_str") or "").strip()
+            dl_mb = float(d.get("downloaded_bytes") or 0) / (1024 * 1024)
+            tot_b = d.get("total_bytes") or d.get("total_bytes_estimate") or 0
+            if tot_b:
+                tot_mb = float(tot_b) / (1024 * 1024)
+                progress_cb(f"Downloading: {pct} ({dl_mb:.1f}/{tot_mb:.1f} MB @ {spd or '...'})")
+            else:
+                progress_cb(f"Downloading: {dl_mb:.1f} MB @ {spd or '...'}")
+        elif status == "finished":
+            progress_cb("Download stream finished — finalizing MP4 clip...")
 
     # Use explicit stem template so yt_dlp merges cleanly into out_path
     out_tmpl = str(out_path.with_suffix(".%(ext)s"))
@@ -347,15 +377,16 @@ def download_segment(
         "quiet": True,
         "no_warnings": True,
         "noplaylist": True,
-        "format": "bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=1080]+bestaudio/bv*+ba/best[ext=mp4]/best/18",
-        "format_sort": ["res:1080", "ext:mp4:m4a"],
+        "format": "bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=720]+bestaudio/bv*+ba/best[ext=mp4]/best/18",
+        "format_sort": ["res:720", "ext:mp4:m4a"],
         "merge_output_format": "mp4",
         "download_ranges": download_range_func(None, [(start_sec, end_sec)]),
-        "force_keyframes_at_cuts": True,
-        "concurrent_fragment_downloads": 6,
-        "retries": 3,
-        "fragment_retries": 3,
-        "socket_timeout": 20,
+        "force_keyframes_at_cuts": False,
+        "concurrent_fragment_downloads": 4,
+        "retries": 2,
+        "fragment_retries": 2,
+        "socket_timeout": 15,
+        "progress_hooks": [_yt_hook],
         "outtmpl": out_tmpl,
         "overwrites": True,
     }
@@ -365,7 +396,9 @@ def download_segment(
 
     range_err: Exception | None = None
     try:
-        _run_ytdlp_with_resilience(ydl_opts, lambda ydl: ydl.download([url]), sessions_dir=sessions_dir)
+        if progress_cb:
+            progress_cb(f"Fetching segment [{start_ts} -> {end_ts}] from YouTube...")
+        _run_ytdlp_with_resilience(ydl_opts, lambda ydl: ydl.download([url]), sessions_dir=sessions_dir, progress_cb=progress_cb)
     except Exception as exc:
         range_err = exc
 
@@ -390,26 +423,34 @@ def download_segment(
             cand.unlink(missing_ok=True)
             return out_path
 
-    # Bullet-proof fallback: download stream ONCE without download_ranges & slice locally with FFmpeg!
+    # Bullet-proof fallback: download stream ONCE at <=720p (only for videos <=45 mins so long streams never stall!)
+    if source_duration_sec > 0 and source_duration_sec > 2700:
+        raise RuntimeError(
+            f"Segment download timed out/failed on long livestream ({int(source_duration_sec/60)} mins): {range_err}"
+        )
+
+    if progress_cb:
+        progress_cb("Range cut unavailable — downloading compact 720p copy once & slicing locally...")
     full_tmpl = str(cached_full.with_suffix(".%(ext)s"))
     full_opts = {
         "quiet": True,
         "no_warnings": True,
         "noplaylist": True,
-        "format": "best[ext=mp4]/bv*+ba/best/18",
+        "format": "best[height<=720][ext=mp4]/18/best[ext=mp4]/bv*+ba/best",
         "format_sort": ["res:720", "ext:mp4:m4a"],
         "merge_output_format": "mp4",
-        "concurrent_fragment_downloads": 6,
-        "retries": 3,
-        "fragment_retries": 3,
-        "socket_timeout": 25,
+        "concurrent_fragment_downloads": 4,
+        "retries": 2,
+        "fragment_retries": 2,
+        "socket_timeout": 15,
+        "progress_hooks": [_yt_hook],
         "outtmpl": full_tmpl,
         "overwrites": True,
     }
     if ff_loc:
         full_opts["ffmpeg_location"] = ff_loc
     try:
-        _run_ytdlp_with_resilience(full_opts, lambda ydl: ydl.download([url]), sessions_dir=sessions_dir)
+        _run_ytdlp_with_resilience(full_opts, lambda ydl: ydl.download([url]), sessions_dir=sessions_dir, progress_cb=progress_cb)
         for cand in sorted(out_path.parent.glob("_source_cache.*")):
             if cand.suffix.lower() in (".mp4", ".mkv", ".webm", ".mov") and cand.stat().st_size > 10000:
                 if cand != cached_full:

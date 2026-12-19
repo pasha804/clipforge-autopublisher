@@ -607,6 +607,29 @@ class TestClipForgeV3Upgrades(unittest.TestCase):
         self.assertNotIn('"tv_embedded"', sf_src)
         self.assertIn('"android_vr"', sf_src)
         self.assertIn("_source_cache.mp4", sf_src)
+        self.assertIn("progress_hooks", sf_src)
+        self.assertIn("2700", sf_src)
+
+    def test_youtube_upload_error_detector_catches_limits_and_verify_prompts(self):
+        from clipforge.publisher.youtube_shorts import _check_youtube_upload_errors
+
+        class _P:
+            def __init__(self, txt):
+                self._txt = txt
+
+            def locator(self, _sel):
+                txt = self._txt
+
+                class _L:
+                    def inner_text(self, timeout=800):
+                        return txt
+
+                return _L()
+
+        self.assertIn("Daily upload limit", _check_youtube_upload_errors(_P("Daily upload limit reached")))
+        self.assertIn("verification", _check_youtube_upload_errors(_P("Please verify your account first")))
+        self.assertIn("Oops", _check_youtube_upload_errors(_P("Oops, something went wrong")))
+        self.assertIsNone(_check_youtube_upload_errors(_P("Upload complete ... Processing will begin shortly")))
 
 
 if __name__ == "__main__":

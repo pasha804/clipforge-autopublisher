@@ -459,6 +459,7 @@ def analyze_transcript_for_clips(
     heatmap: list[dict] | None = None,
     category: str = "gaming",
     key_pool: list[dict] | None = None,
+    progress_cb=None,
 ) -> dict:
     """Select top N viral clips + rich SEO metadata with automatic multi-key rotation & failover."""
     entries: list[dict] = []
@@ -530,17 +531,21 @@ Transcript:
             continue
 
         if prov == "gemini":
-            candidates = [pinned] if pinned else discover_gemini_models(key)[:4]
+            candidates = [pinned] if pinned else discover_gemini_models(key)[:3]
             quota_hit = False
             for m in candidates:
+                if progress_cb:
+                    progress_cb(f"AI selecting viral clips via gemini:{m} ({lbl})...")
                 url = f"https://generativelanguage.googleapis.com/v1beta/models/{m}:generateContent?key={key}"
                 payload = {
                     "contents": [{"parts": [{"text": prompt}]}],
                     "generationConfig": {"temperature": 0.3, "responseMimeType": "application/json"},
                 }
                 try:
-                    resp = httpx.post(url, json=payload, timeout=50.0)
+                    resp = httpx.post(url, json=payload, timeout=22.0)
                     if resp.status_code in (402, 429):
+                        if progress_cb:
+                            progress_cb(f"Quota hit on {lbl} ({resp.status_code}) — rotating to next key...")
                         quota_hit = True
                         break
                     if resp.status_code != 200:
@@ -560,7 +565,9 @@ Transcript:
                                 "key_label": lbl,
                                 "clips": formatted,
                             }
-                except Exception:
+                except Exception as exc:
+                    if progress_cb:
+                        progress_cb(f"Model gemini:{m} slow/error ({type(exc).__name__}) — trying next...")
                     continue
             if quota_hit:
                 mark_key_exhausted(key)
@@ -574,9 +581,9 @@ Transcript:
             if pinned:
                 candidates = [pinned]
             elif prov == "openrouter":
-                candidates = discover_openrouter_free_models(key)[:5]
+                candidates = discover_openrouter_free_models(key)[:3]
             else:
-                candidates = discover_groq_models(key)[:4]
+                candidates = discover_groq_models(key)[:3]
 
             headers = {
                 "Authorization": f"Bearer {key}",
@@ -588,6 +595,8 @@ Transcript:
 
             quota_hit = False
             for m in candidates:
+                if progress_cb:
+                    progress_cb(f"AI selecting viral clips via {prov}:{m} ({lbl})...")
                 payload = {
                     "model": m,
                     "messages": [{"role": "user", "content": prompt}],
@@ -596,8 +605,10 @@ Transcript:
                 if prov == "groq":
                     payload["response_format"] = {"type": "json_object"}
                 try:
-                    resp = httpx.post(endpoint, headers=headers, json=payload, timeout=50.0)
+                    resp = httpx.post(endpoint, headers=headers, json=payload, timeout=22.0)
                     if resp.status_code in (402, 429):
+                        if progress_cb:
+                            progress_cb(f"Quota hit on {lbl} ({resp.status_code}) — rotating to next key...")
                         quota_hit = True
                         break
                     if resp.status_code != 200:
@@ -616,7 +627,9 @@ Transcript:
                                 "key_label": lbl,
                                 "clips": formatted,
                             }
-                except Exception:
+                except Exception as exc:
+                    if progress_cb:
+                        progress_cb(f"Model {prov}:{m} slow/error ({type(exc).__name__}) — trying next...")
                     continue
             if quota_hit:
                 mark_key_exhausted(key)

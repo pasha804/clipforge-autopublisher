@@ -109,7 +109,7 @@ def publish_clip_to_platforms(
             storage.record_upload_result(clip_id, plat, bool(ok), "Upload verified" if ok else "Upload incomplete")
             results[plat] = "uploaded" if ok else "failed"
         except Exception as exc:
-            storage.record_upload_result(clip_id, plat, False, str(exc)[:140])
+            storage.record_upload_result(clip_id, plat, False, str(exc)[:260])
             results[plat] = f"error: {exc}"
     return results
 
@@ -365,6 +365,7 @@ class JobManager:
                         heatmap=heatmap,
                         category=category,
                         key_pool=key_pool,
+                        progress_cb=lambda msg: self._log(job_id, msg),
                     )
                     plans_to_render = analysis["clips"]
                     engine_used = analysis.get("engine", engine_used)
@@ -392,7 +393,15 @@ class JobManager:
                 end_hms = _seconds_to_hms(plan["end_sec"])
                 self._log(job_id, f"Clip #{idx}: {start_hms} -> {end_hms} | Hook: {plan['hook']}")
                 try:
-                    download_segment(source_url, start_hms, end_hms, raw_seg, sessions_dir=settings.get("sessions_dir"))
+                    download_segment(
+                        source_url,
+                        start_hms,
+                        end_hms,
+                        raw_seg,
+                        sessions_dir=settings.get("sessions_dir"),
+                        progress_cb=lambda msg, i=idx: self._log(job_id, f"Clip #{i}: {msg}"),
+                        source_duration_sec=duration,
+                    )
                 except Exception as dl_exc:
                     if created_ids:
                         self._log(job_id, f"⚠ Clip #{idx} download skipped ({dl_exc}). Continuing with remaining clips...")
@@ -404,11 +413,13 @@ class JobManager:
                 seg_cues: list[dict] = []
                 if exact_voice_sync:
                     try:
-                        self._log(job_id, f"Clip #{idx}: Running exact word-level voice-sync transcription...")
+                        models_dir = self.storage.data_root / "models"
+                        first_dl = "" if (models_dir.exists() and any(models_dir.iterdir())) else " (first-time ~75 MB Whisper download)"
+                        self._log(job_id, f"Clip #{idx}: Running exact word-level voice-sync transcription{first_dl}...")
                         whisper_cues = transcribe_video_local(
                             raw_seg,
                             model_size="tiny",
-                            download_root=self.storage.data_root / "models",
+                            download_root=models_dir,
                             word_timestamps=True,
                         )
                         if whisper_cues:
