@@ -18,7 +18,11 @@ from clipforge.editor.smart_editor import (
     trim_dead_air_and_remap_cues,
 )
 from clipforge.publisher.seo_pack import generate_seo_pack
-from clipforge.publisher.session_manager import has_authenticated_cookies, is_platform_connected
+from clipforge.publisher.session_manager import (
+    _reset_offscreen_window_placement,
+    has_authenticated_cookies,
+    is_platform_connected,
+)
 from clipforge.studio.licensing import generate_license_key, verify_license_key
 from clipforge.studio.server import create_app
 
@@ -112,6 +116,17 @@ class TestClipForgeV3Upgrades(unittest.TestCase):
             self.assertTrue(has_authenticated_cookies(state, "youtube"))
             (sess_root / "youtube_state.json").write_text(json.dumps(state), encoding="utf-8")
             self.assertTrue(is_platform_connected(sess_root, "youtube"))
+
+            # Verify off-screen Chrome window coordinates (-32000) are reset back onto primary monitor before login
+            prefs = sess_root / "youtube" / "Default" / "Preferences"
+            prefs.write_text(
+                json.dumps({"browser": {"window_placement": {"left": -32000, "top": -32000, "right": -30634, "bottom": -31100}}}),
+                encoding="utf-8",
+            )
+            _reset_offscreen_window_placement(sess_root / "youtube")
+            fixed = json.loads(prefs.read_text(encoding="utf-8"))["browser"]["window_placement"]
+            self.assertEqual(fixed["left"], 100)
+            self.assertEqual(fixed["top"], 60)
 
     def test_account_connect_status_and_verify_api_endpoints(self):
         with tempfile.TemporaryDirectory() as tmp:

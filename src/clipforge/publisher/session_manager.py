@@ -136,6 +136,36 @@ def disconnect_account(sessions_root: Path | str, platform_key: str) -> bool:
     return removed
 
 
+def _reset_offscreen_window_placement(user_data_dir: Path | str) -> None:
+    """Clear negative off-screen Chrome window coordinates saved in Default/Preferences before visible login."""
+    prefs_file = Path(user_data_dir) / "Default" / "Preferences"
+    if not prefs_file.exists():
+        return
+    try:
+        data = json.loads(prefs_file.read_text(encoding="utf-8"))
+        browser_cfg = data.get("browser")
+        if isinstance(browser_cfg, dict) and "window_placement" in browser_cfg:
+            wp = browser_cfg["window_placement"]
+            if isinstance(wp, dict):
+                left = int(wp.get("left", 0) or 0)
+                top = int(wp.get("top", 0) or 0)
+                if left < 0 or top < 0 or left > 1800 or top > 1000:
+                    browser_cfg["window_placement"] = {
+                        "bottom": 880,
+                        "left": 100,
+                        "maximized": False,
+                        "right": 1320,
+                        "top": 60,
+                        "work_area_bottom": 1040,
+                        "work_area_left": 0,
+                        "work_area_right": 1920,
+                        "work_area_top": 0,
+                    }
+                    prefs_file.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    except Exception:
+        pass
+
+
 def launch_persistent_browser(
     playwright_instance,
     user_data_dir: Path | str,
@@ -157,6 +187,10 @@ def launch_persistent_browser(
         args.extend(["--window-position=-32000,-32000", "--window-size=1366,900"])
     elif effective_headless:
         args.append("--window-size=1366,900")
+    else:
+        # Interactive visible window: ALWAYS force on-screen primary monitor coordinates & clear saved off-screen coords!
+        _reset_offscreen_window_placement(user_data_dir)
+        args.extend(["--window-position=100,60", "--window-size=1240,840"])
 
     kwargs: dict = {
         "user_data_dir": str(user_data_dir),
@@ -258,6 +292,10 @@ def connect_account(
                         yt_auth_401["hit"] = False
 
             page.on("response", _on_resp)
+            try:
+                page.bring_to_front()
+            except Exception:
+                pass
             try:
                 page.goto(info["url"], wait_until="domcontentloaded", timeout=60000)
             except Exception:
