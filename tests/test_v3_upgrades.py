@@ -854,6 +854,79 @@ class TestClipForgeV3Upgrades(unittest.TestCase):
                 _t.sleep(0.02)
             mock_post.assert_called()
 
+    def test_full_video_download_skips_range_seeking_and_emits_realtime_percent(self):
+        from unittest.mock import patch
+        from clipforge.discovery import stream_finder as sf
+
+        events: list[tuple[float, str]] = []
+        hook = sf._make_ytdlp_progress_hook(None, lambda pct, msg: events.append((pct, msg)))
+        hook({"status": "downloading", "downloaded_bytes": 50 * 1024 * 1024, "total_bytes": 100 * 1024 * 1024, "speed": 5 * 1024 * 1024, "eta": 10})
+        hook({"status": "finished"})
+        self.assertGreaterEqual(len(events), 2)
+        self.assertAlmostEqual(events[0][0], 50.0, places=0)
+        self.assertIn("50%", events[0][1])
+        self.assertEqual(events[-1][0], 100.0)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out_file = Path(tmp) / "full.mp4"
+            with patch.object(sf, "download_full_source", return_value=out_file) as mock_full:
+                res = sf.download_segment(
+                    url="https://youtu.be/0pr9mfb6dA0",
+                    start_ts="00:00:00",
+                    end_ts="00:41:11",
+                    output_file=out_file,
+                    source_duration_sec=2471.0,
+                )
+            mock_full.assert_called_once()
+            self.assertEqual(res, out_file)
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "FFmpeg required")
+    def test_render_vertical_clip_emits_realtime_ffmpeg_progress(self):
+        from clipforge.editor.renderer import SubtitleCue, render_vertical_clip
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            tp = Path(tmp)
+            src = tp / "src.mp4"
+            out = tp / "out.mp4"
+            subprocess.run(
+                [
+                    "ffmpeg", "-y", "-f", "lavfi", "-i", "testsrc=duration=2:size=1280x720:rate=15",
+                    "-f", "lavfi", "-i", "sine=frequency=440:duration=2",
+                    "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", str(src),
+                ],
+                capture_output=True,
+                check=True,
+            )
+            updates: list[tuple[float, str]] = []
+            render_vertical_clip(
+                input_video=src,
+                output_video=out,
+                header_top="",
+                header_main="",
+                template_id="none",
+                subtitles=[SubtitleCue(start=0.1, end=1.8, text="REALTIME PROGRESS")],
+                preset_speed="ultrafast",
+                progress_cb=lambda p, m: updates.append((p, m)),
+            )
+            self.assertTrue(out.exists())
+            self.assertGreaterEqual(len(updates), 2)
+            self.assertEqual(updates[0][0], 0.0)
+            self.assertEqual(updates[-1][0], 100.0)
+
+    def test_romanizer_caps_large_batches_and_reports_progress(self):
+        from unittest.mock import patch
+        from clipforge.discovery.roman_urdu import romanize_cues_if_needed
+
+        cues = [{"text": f"यह हिंदी लाइन नंबर {i} है"} for i in range(130)]
+        prog: list[tuple[float, str]] = []
+        with patch("clipforge.discovery.roman_urdu._romanize_batch_via_ai", return_value=["yeh line"] * 60) as mock_b:
+            out = romanize_cues_if_needed(cues, api_key="fake-key", provider="openrouter", progress_cb=lambda p, m: prog.append((p, m)))
+        self.assertEqual(len(out), 130)
+        # 130 lines with batch_size=60 -> only 3 calls (instead of 11 calls with old batch_size=12!)
+        self.assertEqual(mock_b.call_count, 3)
+        self.assertGreaterEqual(len(prog), 3)
+        self.assertEqual(prog[-1][0], 100.0)
+
 
 if __name__ == "__main__":
     unittest.main()

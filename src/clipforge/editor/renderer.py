@@ -334,6 +334,7 @@ def render_vertical_clip(
     bg_music_path: Path | str | None = None,
     bg_music_volume: float = 0.12,
     mute_original_audio: bool = False,
+    progress_cb=None,
 ) -> Path:
     """Render a 1080x1920 MP4 using designer Pillow RGBA overlay (or Clean None) + word-pop captions + optional music."""
     from clipforge.discovery.transcriber import write_ass_file
@@ -447,7 +448,82 @@ def render_vertical_clip(
         cmd.extend(["-filter_complex", fc, "-map", "[v]"])
         if output_has_audio:
             cmd.extend(["-map", "[a]", "-c:a", "aac", "-b:a", "192k"])
-        cmd.extend(["-c:v", "libx264", "-preset", preset_speed, "-crf", str(crf), "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(out_path)])
+        cmd.extend(["-c:v", "libx264", "-preset", preset_speed, "-crf", str(crf), "-pix_fmt", "yuv420p", "-movflags", "+faststart"])
+        if progress_cb:
+            import threading as _threading
+            import time as _time
+
+            cmd.extend(["-progress", "pipe:1", "-nostats", str(out_path)])
+            progress_cb(0.0, f"Starting FFmpeg 9:16 render (0% · 0/{clip_dur:.0f}s)...")
+            proc = subprocess.Popen(
+                cmd,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                bufsize=1,
+            )
+            stderr_chunks: list[str] = []
+
+            def _drain_stderr() -> None:
+                if proc.stderr is not None:
+                    try:
+                        for chunk in proc.stderr:
+                            stderr_chunks.append(chunk)
+                            if len(stderr_chunks) > 200:
+                                stderr_chunks.pop(0)
+                    except Exception:
+                        pass
+
+            err_th = _threading.Thread(target=_drain_stderr, daemon=True)
+            err_th.start()
+            last_ts = 0.0
+            cur_sec = 0.0
+            cur_spd = ""
+            try:
+                if proc.stdout is not None:
+                    for line in proc.stdout:
+                        ln = line.strip()
+                        if ln.startswith("out_time_us=") or ln.startswith("out_time_ms="):
+                            val_str = ln.split("=", 1)[1].strip()
+                            if val_str.isdigit():
+                                cur_sec = max(0.0, int(val_str) / 1_000_000.0)
+                        elif ln.startswith("speed="):
+                            cur_spd = ln.split("=", 1)[1].strip()
+                        elif ln == "progress=continue" or ln == "progress=end":
+                            now = _time.time()
+                            pct = max(0.0, min(100.0, (cur_sec / clip_dur) * 100.0))
+                            if ln == "progress=end" or (now - last_ts) >= 0.65:
+                                last_ts = now
+                                spd_lbl = f" @ {cur_spd}" if cur_spd and cur_spd != "N/A" else ""
+                                eta_lbl = ""
+                                if cur_sec > 1.0 and cur_spd.endswith("x"):
+                                    try:
+                                        spd_num = float(cur_spd[:-1])
+                                        if spd_num > 0.05:
+                                            eta_s = max(0, int((clip_dur - cur_sec) / spd_num))
+                                            eta_lbl = f" · ETA {eta_s}s"
+                                    except ValueError:
+                                        pass
+                                progress_cb(
+                                    100.0 if ln == "progress=end" else min(99.0, pct),
+                                    f"Rendering 9:16 video {pct:.0f}% ({cur_sec:.0f}s / {clip_dur:.0f}s{spd_lbl}{eta_lbl})",
+                                )
+                rc = proc.wait()
+                err_th.join(timeout=2.0)
+            finally:
+                if proc.stdout is not None:
+                    proc.stdout.close()
+                if proc.stderr is not None:
+                    proc.stderr.close()
+            stderr_txt = "".join(stderr_chunks)
+            if rc != 0:
+                raise RuntimeError(f"FFmpeg render failed: {(stderr_txt or '')[-400:]}")
+            return out_path
+
+        cmd.append(str(out_path))
         res = subprocess.run(
             cmd,
             stdin=subprocess.DEVNULL,

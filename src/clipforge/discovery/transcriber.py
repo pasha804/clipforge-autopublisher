@@ -320,8 +320,10 @@ def transcribe_video_local(
     download_root: Path | None = None,
     word_timestamps: bool = True,
     language_mode: str = "auto",
+    progress_cb=None,
+    total_duration: float = 0.0,
 ) -> list[dict]:
-    """Transcribe video offline via faster-whisper with millisecond word_timestamps and safe VAD fallback."""
+    """Transcribe video offline via faster-whisper with millisecond word_timestamps, VAD fallback & live %."""
     vid = Path(video_path)
     wav_path = vid.with_suffix(".tmp16k.wav")
     try:
@@ -346,16 +348,21 @@ def transcribe_video_local(
             trans_kwargs["language"] = "en"
 
         try:
-            segments, info = model.transcribe(str(wav_path), vad_filter=True, **trans_kwargs)
-            segments = list(segments)
+            segments_iter, info = model.transcribe(str(wav_path), vad_filter=True, **trans_kwargs)
         except Exception:
             # Safe fallback when PyInstaller/ONNX silero_vad asset is missing or raises runtime error
-            segments, info = model.transcribe(str(wav_path), vad_filter=False, **trans_kwargs)
-            segments = list(segments)
+            segments_iter, info = model.transcribe(str(wav_path), vad_filter=False, **trans_kwargs)
 
+        dur_ref = max(1.0, float(total_duration or getattr(info, "duration", 0.0) or 1.0))
         detected_lang = str(getattr(info, "language", "") or "").lower()
         out = []
-        for seg in segments:
+        last_pct_reported = -5.0
+        for seg in segments_iter:
+            if progress_cb:
+                pct = max(0.0, min(99.0, (float(seg.end) / dur_ref) * 100.0))
+                if pct - last_pct_reported >= 2.0:
+                    last_pct_reported = pct
+                    progress_cb(pct, f"Transcribing {pct:.0f}% ({float(seg.end):.0f}s / {dur_ref:.0f}s)")
             text = (seg.text or "").strip()
             if not text:
                 continue
@@ -384,6 +391,8 @@ def transcribe_video_local(
                     "detected_language": detected_lang,
                 }
             )
+        if progress_cb:
+            progress_cb(100.0, f"Transcription complete ({len(out)} synced segments)")
         return out
     finally:
         if wav_path.exists():

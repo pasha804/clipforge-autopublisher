@@ -10,7 +10,7 @@ from clipforge.ai.gemini_analyzer import analyze_transcript_for_clips
 from clipforge.ai.key_pool import build_ordered_key_pool
 from clipforge.discovery.parts_splitter import build_sequential_part_plans
 from clipforge.discovery.roman_urdu import has_non_latin_indic_urdu, romanize_cues_if_needed
-from clipforge.discovery.stream_finder import download_segment, download_subtitles, fetch_stream_metadata
+from clipforge.discovery.stream_finder import download_full_source, download_segment, download_subtitles, fetch_stream_metadata
 from clipforge.discovery.subtitle_peaks import parse_vtt_file
 from clipforge.discovery.transcriber import (
     chunk_cues_for_reels,
@@ -282,6 +282,7 @@ class JobManager:
                 "status": "running",
                 "stage": "Initializing",
                 "progress": 5,
+                "live_status": "Initializing pipeline…",
                 "logs": [],
                 "created_clips": [],
                 "scheduled_count": 0,
@@ -482,13 +483,37 @@ class JobManager:
             scheduled_count = 0
             skipped_failures = 0
 
+            # In Mode 3 (parts) on a remote URL, download compact 720p source ONCE with real-time %
+            # instead of making 5 separate slow FFmpeg range-seek requests to YouTube!
+            if mode_clean == "parts" and not is_local and plans_to_render:
+                cached_parts_src = raw_dir / "_source_cache.mp4"
+                self._log(job_id, "Downloading compact 720p source ONCE for fast local part splitting...")
+                def _parts_dl_pct(sub_pct: float, msg: str) -> None:
+                    overall = 18 + int((sub_pct / 100.0) * 24)
+                    self._update(job_id, stage="Downloading Source Video", progress=overall, live_status=msg)
+                download_full_source(
+                    source_url,
+                    cached_parts_src,
+                    sessions_dir=settings.get("sessions_dir"),
+                    progress_cb=lambda msg: self._log(job_id, msg),
+                    progress_pct_cb=_parts_dl_pct,
+                )
+
             for cand_idx, plan in enumerate(plans_to_render, start=1):
                 if len(created_ids) >= target_total:
                     break
                 idx = len(created_ids) + 1
-                pct = 40 + int((idx - 1) / max(1, target_total) * 45)
+                base_start = 42 if (mode_clean == "parts" and not is_local) else 18 if mode_clean == "full_caption" else 38
+                span_total = 93 - base_start
+                slot_start = base_start + ((idx - 1) / max(1, target_total)) * span_total
+                slot_span = span_total / max(1, target_total)
+
+                def _item_pct(stage_label: str, local_frac: float, msg: str, _ss=slot_start, _sp=slot_span) -> None:
+                    ov = max(5, min(96, int(round(_ss + max(0.0, min(1.0, local_frac)) * _sp))))
+                    self._update(job_id, stage=stage_label, progress=ov, live_status=msg)
+
                 label_noun = "Part" if mode_clean == "parts" else ("Full Video" if mode_clean == "full_caption" else "Clip")
-                self._update(job_id, stage=f"Downloading & Editing {label_noun} {idx}/{target_total}", progress=pct)
+                _item_pct(f"Downloading {label_noun} {idx}/{target_total}", 0.0, f"Preparing {label_noun} {idx}/{target_total}…")
                 raw_seg = raw_dir / f"raw_clip_{idx:02d}.mp4"
                 out_mp4 = clips_root / f"clip_{idx:02d}_{template_id}.mp4"
                 out_jpg = clips_root / f"clip_{idx:02d}_{template_id}.jpg"
@@ -501,6 +526,7 @@ class JobManager:
                 try:
                     if mode_clean == "full_caption" and is_local:
                         raw_seg = Path(source_url)
+                        _item_pct(f"Loaded {label_noun} {idx}/{target_total}", 0.35, "Local video ready — preparing captions…")
                     else:
                         download_segment(
                             source_url,
@@ -510,6 +536,11 @@ class JobManager:
                             sessions_dir=settings.get("sessions_dir"),
                             progress_cb=lambda msg, i=idx, ln=label_noun: self._log(job_id, f"{ln} #{i}: {msg}"),
                             source_duration_sec=duration,
+                            progress_pct_cb=lambda p, m, i=idx, ln=label_noun: _item_pct(
+                                f"Downloading {ln} {i}/{target_total}",
+                                (p / 100.0) * 0.35,
+                                f"{ln} #{i}: {m}",
+                            ),
                         )
                 except Exception as dl_exc:
                     skipped_failures += 1
@@ -522,10 +553,20 @@ class JobManager:
                         continue
                     raise
 
-                # EXACT VOICE-SYNCED TRANSCRIPTION (with bundled silero_vad_v6.onnx + safe fallback!)
+                # EXACT VOICE-SYNCED TRANSCRIPTION (smart-use rich VTT on >5 min full videos so 41-min VODs don't stall CPU!)
                 clip_dur = max(5.0, float(plan["end_sec"]) - float(plan["start_sec"]))
                 seg_cues: list[dict] = []
-                if exact_voice_sync or mode_clean == "full_caption":
+                if cues:
+                    vtt_slice = slice_cues_for_window(cues, plan["start_sec"], plan["end_sec"])
+                else:
+                    vtt_slice = []
+                use_fast_vtt = bool(vtt_slice) and clip_dur > 300.0 and len(vtt_slice) >= 20
+
+                if use_fast_vtt:
+                    seg_cues = vtt_slice
+                    self._log(job_id, f"{label_noun} #{idx}: Using {len(seg_cues)} synced YouTube VTT captions (fast mode for {clip_dur/60:.1f}-min video).")
+                    _item_pct(f"Captions Synced {label_noun} {idx}/{target_total}", 0.55, f"Using {len(seg_cues)} synced VTT captions…")
+                elif exact_voice_sync or mode_clean == "full_caption":
                     try:
                         models_dir = self.storage.data_root / "models"
                         first_dl = "" if (models_dir.exists() and any(models_dir.iterdir())) else " (first-time ~75 MB Whisper download)"
@@ -536,6 +577,12 @@ class JobManager:
                             download_root=models_dir,
                             word_timestamps=True,
                             language_mode=lang_mode,
+                            total_duration=clip_dur,
+                            progress_cb=lambda p, m, i=idx, ln=label_noun: _item_pct(
+                                f"Transcribing {ln} {i}/{target_total}",
+                                0.35 + (p / 100.0) * 0.20,
+                                f"{ln} #{i}: {m}",
+                            ),
                         )
                         if whisper_cues:
                             seg_cues = whisper_cues
@@ -543,8 +590,8 @@ class JobManager:
                         self._log(job_id, f"⚠ Whisper transcription warning on {label_noun} #{idx}: {w_exc}")
                         seg_cues = []
 
-                if not seg_cues and cues:
-                    seg_cues = slice_cues_for_window(cues, plan["start_sec"], plan["end_sec"])
+                if not seg_cues and vtt_slice:
+                    seg_cues = vtt_slice
 
                 # STRICT LANGUAGE -> CAPTION MATRIX:
                 # English -> English untouched | Urdu/Hindi/Hinglish -> Roman Urdu (ZERO Devanagari/Urdu script boxes!)
@@ -558,6 +605,11 @@ class JobManager:
                         api_key=active_key,
                         provider=ai_provider,
                         model=ai_model,
+                        progress_cb=lambda p, m, i=idx, ln=label_noun: _item_pct(
+                            f"Roman Urdu {ln} {i}/{target_total}",
+                            0.55 + (p / 100.0) * 0.10,
+                            f"{ln} #{i}: {m}",
+                        ),
                     )
 
                 render_input = raw_seg
@@ -584,6 +636,11 @@ class JobManager:
                     bg_music_path=bg_music_path or None,
                     bg_music_volume=bg_music_volume,
                     mute_original_audio=mute_original_audio,
+                    progress_cb=lambda p, m, i=idx, ln=label_noun: _item_pct(
+                        f"Rendering {ln} {i}/{target_total}",
+                        0.65 + (p / 100.0) * 0.35,
+                        f"{ln} #{i}: {m}",
+                    ),
                 )
                 extract_thumbnail(out_mp4, out_jpg, at_sec=min(2.0, max(0.2, clip_dur / 3.0)))
                 write_post_pack_markdown(plan, out_mp4, out_pack)

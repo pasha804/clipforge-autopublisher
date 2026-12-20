@@ -979,6 +979,7 @@
         <span id="job-stage" style="font-size:13px; color:var(--amber); font-weight:700;">Starting...</span>
       </div>
       <div class="progress-wrap"><div id="job-bar" class="progress-bar"></div></div>
+      <div id="job-live-status" style="font-size:12px; color:#38BDF8; font-weight:600; margin:6px 0 4px; min-height:16px;"></div>
       <div id="job-logs" class="log-box"></div>
     </div>
   </section>
@@ -2045,7 +2046,7 @@ async function startPipeline(useScannedSelection = false) {
   }
   activeJobId = data.job_id;
   if (jobPoller) clearInterval(jobPoller);
-  jobPoller = setInterval(pollJob, 1500);
+  jobPoller = setInterval(pollJob, 900);
 }
 
 async function pollJob() {
@@ -2054,6 +2055,8 @@ async function pollJob() {
   const job = await res.json();
   document.getElementById('job-stage').textContent = `${job.stage} (${job.progress}%)`;
   document.getElementById('job-bar').style.width = job.progress + '%';
+  const liveEl = document.getElementById('job-live-status');
+  if (liveEl) liveEl.textContent = job.status === 'running' ? (job.live_status || '') : (job.status === 'completed' ? '✓ Complete (100%)' : ('✗ ' + (job.error || 'Failed')));
   const box = document.getElementById('job-logs');
   box.textContent = (job.logs || []).join('\n');
   box.scrollTop = box.scrollHeight;

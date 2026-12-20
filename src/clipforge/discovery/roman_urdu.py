@@ -214,21 +214,37 @@ def _romanize_lines_via_ai(
     api_key: str,
     provider: str = "gemini",
     model: str = "",
+    progress_cb=None,
 ) -> list[str | None] | None:
-    """Process captions in clean batches of 12 with indexed JSON mapping so zero lines are dropped."""
+    """Process captions in efficient batches of 60 with rate-limit fail-fast & live % callbacks."""
     if not lines or not (api_key or "").strip():
         return None
-    batch_size = 12
+    batch_size = 60
+    max_ai_batches = 8  # Cap API calls on 40+ min videos so free quotas never burn out or stall
+    total_batches = (len(lines) + batch_size - 1) // batch_size
     merged: list[str | None] = []
     any_hit = False
-    for start in range(0, len(lines), batch_size):
+    consecutive_fails = 0
+    for b_idx, start in enumerate(range(0, len(lines), batch_size), start=1):
         chunk = lines[start : start + batch_size]
+        pct = min(99.0, ((b_idx - 1) / max(1, total_batches)) * 100.0)
+        if b_idx > max_ai_batches or consecutive_fails >= 2:
+            if progress_cb:
+                progress_cb(pct, f"Finishing Roman Urdu offline ({b_idx}/{total_batches})...")
+            merged.extend([None] * len(chunk))
+            continue
+        if progress_cb:
+            progress_cb(pct, f"Converting Urdu/Hindi -> Roman Urdu ({b_idx}/{total_batches} batches · {pct:.0f}%)")
         res = _romanize_batch_via_ai(chunk, api_key=api_key, provider=provider, model=model)
         if res:
             any_hit = True
+            consecutive_fails = 0
             merged.extend(res)
         else:
+            consecutive_fails += 1
             merged.extend([None] * len(chunk))
+    if progress_cb:
+        progress_cb(100.0, f"Roman Urdu ready ({len(lines)} lines)")
     return merged if any_hit else None
 
 
@@ -237,6 +253,7 @@ def romanize_cues_if_needed(
     api_key: str = "",
     provider: str = "gemini",
     model: str = "",
+    progress_cb=None,
 ) -> list[dict]:
     """Convert any Hindi/Urdu cues to natural Roman Urdu while leaving English cues untouched."""
     if not sliced_cues:
@@ -248,7 +265,13 @@ def romanize_cues_if_needed(
         return sliced_cues
 
     texts_to_convert = [str(sliced_cues[i]["text"]) for i in indic_indices]
-    converted = _romanize_lines_via_ai(texts_to_convert, api_key=api_key, provider=provider, model=model)
+    converted = _romanize_lines_via_ai(
+        texts_to_convert,
+        api_key=api_key,
+        provider=provider,
+        model=model,
+        progress_cb=progress_cb,
+    )
 
     out = [dict(c) for c in sliced_cues]
     for pos, orig_idx in enumerate(indic_indices):

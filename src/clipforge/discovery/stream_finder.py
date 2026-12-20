@@ -257,6 +257,116 @@ def download_subtitles(
     return sorted(dest.glob("subs*.vtt"))
 
 
+def _make_ytdlp_progress_hook(
+    progress_cb: Callable[[str], None] | None,
+    progress_pct_cb: Callable[[float, str], None] | None,
+):
+    """Build a throttled yt_dlp progress hook reporting real-time % (0..100), MB, speed & ETA."""
+    hook_state = {"last_ts": 0.0, "last_pct": -1.0}
+
+    def _yt_hook(d: dict) -> None:
+        status = d.get("status")
+        now = time.time()
+        if status == "downloading":
+            dl_b = float(d.get("downloaded_bytes") or 0)
+            tot_b = float(d.get("total_bytes") or d.get("total_bytes_estimate") or 0)
+            pct_val = max(0.0, min(100.0, (dl_b / tot_b) * 100.0)) if tot_b > 0 else 0.0
+            if (now - hook_state["last_ts"]) < 0.7 and abs(pct_val - hook_state["last_pct"]) < 1.0:
+                return
+            hook_state["last_ts"] = now
+            hook_state["last_pct"] = pct_val
+            spd_raw = d.get("speed")
+            spd_txt = f"{spd_raw / (1024 * 1024):.1f} MB/s" if spd_raw else str(d.get("_speed_str") or "...").strip()
+            eta = d.get("eta")
+            eta_txt = f" · ETA {int(eta)}s" if eta and eta > 0 else ""
+            dl_mb = dl_b / (1024 * 1024)
+            if tot_b > 0:
+                tot_mb = tot_b / (1024 * 1024)
+                msg = f"Downloading {pct_val:.0f}% ({dl_mb:.1f}/{tot_mb:.1f} MB @ {spd_txt}{eta_txt})"
+            else:
+                msg = f"Downloading {dl_mb:.1f} MB @ {spd_txt}"
+            if progress_pct_cb:
+                progress_pct_cb(pct_val, msg)
+            elif progress_cb:
+                progress_cb(msg)
+        elif status == "finished":
+            if progress_pct_cb:
+                progress_pct_cb(100.0, "Download finished — merging MP4 stream...")
+            elif progress_cb:
+                progress_cb("Download finished — merging MP4 stream...")
+
+    return _yt_hook
+
+
+def download_full_source(
+    url: str,
+    output_file: Path | str,
+    sessions_dir: Path | str | None = None,
+    progress_cb: Callable[[str], None] | None = None,
+    progress_pct_cb: Callable[[float, str], None] | None = None,
+) -> Path:
+    """Download an entire video directly via native yt-dlp (NO FFmpeg range-seek hang, real-time %)."""
+    out_path = Path(output_file)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    if Path(url).exists():
+        return Path(url)
+
+    # Remove stale 0-byte or partial leftovers from prior interrupted downloads
+    for stale in out_path.parent.glob(f"{out_path.stem}.*.part"):
+        stale.unlink(missing_ok=True)
+    if out_path.exists() and out_path.stat().st_size > 10000:
+        if progress_pct_cb:
+            progress_pct_cb(100.0, "Reusing already-downloaded source video...")
+        return out_path
+    out_path.unlink(missing_ok=True)
+
+    import yt_dlp  # noqa: F401
+
+    yt_hook = _make_ytdlp_progress_hook(progress_cb, progress_pct_cb)
+    out_tmpl = str(out_path.with_suffix(".%(ext)s"))
+    ydl_opts = {
+        "quiet": True,
+        "no_warnings": True,
+        "noplaylist": True,
+        "format": "bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/best[height<=720][ext=mp4]/18/best[ext=mp4]/bv*+ba/best",
+        "format_sort": ["res:720", "ext:mp4:m4a"],
+        "merge_output_format": "mp4",
+        "concurrent_fragment_downloads": 4,
+        "retries": 3,
+        "fragment_retries": 3,
+        "socket_timeout": 20,
+        "progress_hooks": [yt_hook],
+        "outtmpl": out_tmpl,
+        "overwrites": True,
+    }
+    ff_loc = _resolve_ffmpeg_location()
+    if ff_loc:
+        ydl_opts["ffmpeg_location"] = ff_loc
+
+    if progress_cb:
+        progress_cb("Starting high-speed full video download (720p MP4)...")
+    if progress_pct_cb:
+        progress_pct_cb(1.0, "Connecting to YouTube stream (720p MP4)...")
+
+    _run_ytdlp_with_resilience(ydl_opts, lambda ydl: ydl.download([url]), sessions_dir=sessions_dir, progress_cb=progress_cb)
+    if out_path.exists() and out_path.stat().st_size > 10000:
+        return out_path
+    for cand in sorted(out_path.parent.glob(f"{out_path.stem}.*")):
+        if cand.suffix.lower() in (".mp4", ".mkv", ".webm", ".mov") and cand.stat().st_size > 10000:
+            if cand.suffix.lower() == ".mp4":
+                cand.replace(out_path)
+                return out_path
+            subprocess.run(
+                ["ffmpeg", "-nostdin", "-y", "-i", str(cand), "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", str(out_path)],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                check=True,
+            )
+            cand.unlink(missing_ok=True)
+            return out_path
+    raise RuntimeError(f"Full video download produced no MP4 file for {url}")
+
+
 def download_segment(
     url: str,
     start_ts: str,
@@ -265,6 +375,7 @@ def download_segment(
     sessions_dir: Path | str | None = None,
     progress_cb: Callable[[str], None] | None = None,
     source_duration_sec: float = 0.0,
+    progress_pct_cb: Callable[[float, str], None] | None = None,
 ) -> Path:
     """Download only the exact [start_ts, end_ts] range from a YouTube URL or slice a local MP4."""
     out_path = Path(output_file)
@@ -307,9 +418,23 @@ def download_segment(
     start_sec = _hms_to_seconds(start_ts)
     end_sec = max(start_sec + 5.0, _hms_to_seconds(end_ts))
 
-    # Remove any stale target file so yt_dlp writes cleanly
+    # CRITICAL FIX: When downloading the FULL video (e.g. Mode 2 full_caption), NEVER use yt-dlp
+    # download_ranges (which delegates to external FFmpeg range-seeking and hangs at 0 bytes!).
+    is_full_video = start_sec <= 1.5 and source_duration_sec > 0 and end_sec >= (source_duration_sec - 2.5)
+    if is_full_video:
+        return download_full_source(
+            url,
+            out_path,
+            sessions_dir=sessions_dir,
+            progress_cb=progress_cb,
+            progress_pct_cb=progress_pct_cb,
+        )
+
+    # Remove any stale target file or 0-byte .part leftover so yt_dlp writes cleanly
     if out_path.exists():
         out_path.unlink()
+    for stale in out_path.parent.glob(f"{out_path.stem}.*.part"):
+        stale.unlink(missing_ok=True)
 
     def _slice_local_mp4(src_file: Path) -> Path:
         cmd = [
@@ -345,31 +470,13 @@ def download_segment(
     # Reuse cached full source video if an earlier segment triggered full-source fallback
     cached_full = out_path.parent / "_source_cache.mp4"
     if cached_full.exists() and cached_full.stat().st_size > 10000:
-        if progress_cb:
+        if progress_pct_cb:
+            progress_pct_cb(50.0, f"Slicing [{start_ts} -> {end_ts}] from cached source video...")
+        elif progress_cb:
             progress_cb(f"Slicing [{start_ts} -> {end_ts}] from cached source video...")
         return _slice_local_mp4(cached_full)
 
-    # Throttled yt_dlp progress hook so UI NEVER looks frozen during slow downloads!
-    hook_state = {"last_ts": 0.0}
-
-    def _yt_hook(d: dict) -> None:
-        if not progress_cb:
-            return
-        now = time.time()
-        status = d.get("status")
-        if status == "downloading" and (now - hook_state["last_ts"]) >= 2.5:
-            hook_state["last_ts"] = now
-            pct = str(d.get("_percent_str") or "").strip()
-            spd = str(d.get("_speed_str") or "").strip()
-            dl_mb = float(d.get("downloaded_bytes") or 0) / (1024 * 1024)
-            tot_b = d.get("total_bytes") or d.get("total_bytes_estimate") or 0
-            if tot_b:
-                tot_mb = float(tot_b) / (1024 * 1024)
-                progress_cb(f"Downloading: {pct} ({dl_mb:.1f}/{tot_mb:.1f} MB @ {spd or '...'})")
-            else:
-                progress_cb(f"Downloading: {dl_mb:.1f} MB @ {spd or '...'}")
-        elif status == "finished":
-            progress_cb("Download stream finished — finalizing MP4 clip...")
+    yt_hook = _make_ytdlp_progress_hook(progress_cb, progress_pct_cb)
 
     # Use explicit stem template so yt_dlp merges cleanly into out_path
     out_tmpl = str(out_path.with_suffix(".%(ext)s"))
@@ -386,7 +493,7 @@ def download_segment(
         "retries": 2,
         "fragment_retries": 2,
         "socket_timeout": 15,
-        "progress_hooks": [_yt_hook],
+        "progress_hooks": [yt_hook],
         "outtmpl": out_tmpl,
         "overwrites": True,
     }
