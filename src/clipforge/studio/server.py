@@ -19,8 +19,11 @@ from clipforge.ai.gemini_analyzer import (
     verify_gemini_api_key,
 )
 from clipforge.ai.key_pool import build_ordered_key_pool, get_pool_status
+from clipforge.discovery.transcriber import parse_srt_text_to_cues
 from clipforge.editor.preview_gen import generate_all_previews
+from clipforge.editor.renderer import render_vertical_clip
 from clipforge.editor.templates import list_templates
+from clipforge.publisher.meta_graph import verify_meta_token
 from clipforge.publisher.session_manager import (
     PLATFORMS,
     connect_account,
@@ -48,6 +51,12 @@ class SettingsPayload(BaseModel):
     silent_background_uploads: bool = True
     exact_voice_sync: bool = True
     daily_slots: list[str] = ["17:00", "19:00"]
+    posts_per_day: int = 2
+    caption_language_mode: str = "auto"
+    webhook_url: str = ""
+    meta_page_id: str = ""
+    meta_ig_user_id: str = ""
+    meta_access_token: str = ""
     launch_at_startup: bool = False
     remote_selectors_url: str = ""
     roman_urdu_captions: bool = True
@@ -90,6 +99,30 @@ class JobStartPayload(BaseModel):
     trim_silence: bool = False
     selected_plans: list[dict] | None = None
     scan_id: str = ""
+    mode: str = "clips"
+    part_count: int = 0
+    part_duration_sec: float = 0.0
+    caption_language_mode: str = "auto"
+    bg_music_path: str = ""
+    bg_music_volume: float = 0.12
+    mute_original_audio: bool = False
+    posts_per_day: int = 0
+    save_as_draft: bool = False
+
+
+class DraftUpdatePayload(BaseModel):
+    youtube_title: str = ""
+    youtube_description: str = ""
+    tiktok_caption: str = ""
+    instagram_caption: str = ""
+    srt_text: str = ""
+    reburn: bool = False
+
+
+class MetaTestPayload(BaseModel):
+    access_token: str
+    page_id: str = ""
+    ig_user_id: str = ""
 
 
 class PublishPayload(BaseModel):
@@ -299,6 +332,23 @@ def create_app(data_root: Path | str | None = None, start_scheduler: bool = True
         ok, message = verify_ai_api_key(payload.provider, payload.api_key, model=payload.model)
         return {"ok": ok, "message": message, "provider": payload.provider}
 
+    @app.post("/api/settings/test-meta")
+    def api_test_meta(payload: MetaTestPayload):
+        ok, message = verify_meta_token(payload.access_token, payload.page_id, payload.ig_user_id)
+        return {"ok": ok, "message": message}
+
+    @app.post("/api/media/upload")
+    async def api_upload_source_media(file: UploadFile = File(...)):
+        ext = Path(file.filename or "upload.mp4").suffix.lower() or ".mp4"
+        safe_dir = storage.data_root / "uploads"
+        safe_dir.mkdir(parents=True, exist_ok=True)
+        dest_name = f"media_{uuid.uuid4().hex[:10]}{ext}"
+        dest_path = safe_dir / dest_name
+        with dest_path.open("wb") as out_f:
+            shutil.copyfileobj(file.file, out_f)
+        kind = "audio" if ext in (".mp3", ".wav", ".m4a", ".aac", ".ogg") else "video"
+        return {"path": str(dest_path.resolve()), "filename": file.filename or dest_name, "kind": kind}
+
     # --- Permanent Social Accounts (YouTube, TikTok, Instagram, Facebook) ---
     connect_states: dict[str, dict] = {}
     connect_lock = threading.Lock()
@@ -443,6 +493,15 @@ def create_app(data_root: Path | str | None = None, start_scheduler: bool = True
             trim_silence=payload.trim_silence,
             category=payload.category.strip() or "gaming",
             auto_schedule_rest=payload.auto_schedule_rest,
+            mode=payload.mode.strip() or "clips",
+            part_count=max(0, min(12, payload.part_count)),
+            part_duration_sec=max(0.0, payload.part_duration_sec),
+            caption_language_mode=payload.caption_language_mode.strip() or "auto",
+            bg_music_path=payload.bg_music_path.strip(),
+            bg_music_volume=payload.bg_music_volume,
+            mute_original_audio=payload.mute_original_audio,
+            posts_per_day=max(0, min(6, payload.posts_per_day)),
+            save_as_draft=payload.save_as_draft,
         )
         return {"job_id": job_id}
 
@@ -478,6 +537,64 @@ def create_app(data_root: Path | str | None = None, start_scheduler: bool = True
         if not clip or not Path(clip["thumbnail_path"]).exists():
             raise HTTPException(status_code=404, detail="Thumbnail missing")
         return FileResponse(clip["thumbnail_path"], media_type="image/jpeg")
+
+    @app.get("/api/clips/{clip_id}/draft")
+    def api_get_clip_draft(clip_id: str):
+        clip = storage.get_clip(clip_id)
+        if not clip:
+            raise HTTPException(status_code=404, detail="Clip/Draft not found")
+        srt_text = ""
+        sp = Path(clip.get("srt_path") or "")
+        if sp.exists():
+            srt_text = sp.read_text(encoding="utf-8", errors="replace")
+        return {
+            "id": clip["id"],
+            "youtube_title": clip.get("youtube_title") or clip.get("title") or "",
+            "youtube_description": clip.get("youtube_description") or "",
+            "tiktok_caption": clip.get("tiktok_caption") or "",
+            "instagram_caption": clip.get("instagram_caption") or "",
+            "srt_text": srt_text,
+            "is_draft": bool(clip.get("is_draft", False)),
+            "template_id": clip.get("template_id", "none"),
+        }
+
+    @app.post("/api/clips/{clip_id}/update-draft")
+    def api_update_clip_draft(clip_id: str, payload: DraftUpdatePayload):
+        _require_valid_license()
+        clip = storage.get_clip(clip_id)
+        if not clip:
+            raise HTTPException(status_code=404, detail="Clip/Draft not found")
+        if payload.youtube_title.strip():
+            clip["youtube_title"] = payload.youtube_title.strip()[:98]
+            clip["title"] = clip["youtube_title"]
+        clip["youtube_description"] = payload.youtube_description.strip()
+        clip["tiktok_caption"] = payload.tiktok_caption.strip()
+        clip["instagram_caption"] = payload.instagram_caption.strip() or clip["tiktok_caption"]
+
+        sp = Path(clip.get("srt_path") or "")
+        if payload.srt_text is not None and sp:
+            sp.parent.mkdir(parents=True, exist_ok=True)
+            sp.write_text(payload.srt_text, encoding="utf-8")
+
+        if payload.reburn:
+            raw_src = Path(clip.get("source_raw_path") or "")
+            out_mp4 = Path(clip.get("video_path") or "")
+            if not raw_src.exists() or not out_mp4:
+                raise HTTPException(status_code=400, detail="Original source clip file not available for re-burn.")
+            cues = parse_srt_text_to_cues(payload.srt_text)
+            render_vertical_clip(
+                input_video=raw_src,
+                output_video=out_mp4,
+                header_top=clip.get("part_label") or "",
+                header_main=(clip.get("hook") or clip.get("title") or "")[:36],
+                template_id=clip.get("template_id", "none"),
+                subtitles=cues,
+                bg_music_path=clip.get("bg_music_path") or None,
+                bg_music_volume=float(clip.get("bg_music_volume") or 0.12),
+            )
+            clip["transcript_preview"] = " ".join(c.text for c in cues[:8])
+        saved = storage.upsert_clip(clip)
+        return {"clip": saved, "reburned": bool(payload.reburn)}
 
     @app.post("/api/clips/{clip_id}/publish")
     def api_publish_clip(clip_id: str, payload: PublishPayload):

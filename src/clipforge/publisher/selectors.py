@@ -38,3 +38,22 @@ def get_selectors(platform: str, remote_url: str = "", cache_path: Path | None =
     """Return selector dictionary for a single social platform."""
     cfg = load_selectors_config(remote_url=remote_url, cache_path=cache_path)
     return cfg.get(platform, {})
+
+
+def find_adaptive_element(page, selectors: list[str], role_text_fallbacks: list[tuple[str, str]] | None = None, timeout_ms: int = 1500):
+    """Self-healing selector lookup inspired by Scrapling adaptive element tracking (zero anti-bot bypass)."""
+    for sel in selectors:
+        try:
+            loc = page.locator(sel).first
+            if loc.is_visible(timeout=timeout_ms):
+                return loc
+        except Exception:
+            continue
+    for role, name in role_text_fallbacks or []:
+        try:
+            loc = page.get_by_role(role, name=name).first
+            if loc.is_visible(timeout=timeout_ms):
+                return loc
+        except Exception:
+            continue
+    return None

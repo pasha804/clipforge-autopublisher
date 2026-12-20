@@ -486,15 +486,15 @@ def analyze_transcript_for_clips(
     prompt = f"""You are a top 1% viral YouTube Shorts & TikTok retention editor and SEO strategist.
 Analyze the FULL timestamped transcript from "{video_title}" (Creator: {streamer}, Topic: {game}, Category: {category}, Total Duration: {int(total_duration)}s).{signals_block}
 
-STRICT CLIPPING & SEO RULES:
-1. Pick the EXACT TOP {clip_count} highest-retention, most engaging, self-contained moments across the ENTIRE video (each 35 to 55 seconds long).
-2. NEVER start or end in the middle of a sentence or half-explained point! Always start right where a compelling hook, question, bold claim, or key explanation BEGINS, and end right after the payoff/answer/punchline COMPLETES.
-3. Skip boring greetings, intros, pauses, or filler ("hello guys", "welcome back") — jump straight into high-value or high-emotion moments.
+STRICT MULTI-ROLE CLIPPING, AUDIENCE PANEL & SEO RULES:
+1. Role [Moment Picker]: Pick the EXACT TOP {clip_count} highest-retention, self-contained moments across the ENTIRE video (each 35 to 55 seconds long). NEVER cut mid-sentence!
+2. Role [MiroFish Audience Panel]: Mentally score every hook from 4 viewer personas (Fast Scroller, Topic Fan, Commenter, Critic) and include the combined "viral_score" (70-99) and concise "reason".
+3. Role [Platform Copywriter]: Write DIFFERENT native voices per platform:
+   - "youtube_title": Searchable curiosity title under 95 chars #Shorts
+   - "youtube_description": 550–900 characters (2-sentence summary + 3 bullet highlights + question CTA + subscribe CTA + 10+ hashtags).
+   - "tiktok_caption": 220–380 characters (punchy Gen-Z hook + relatable line + comment-bait question + #fyp #viral + niche tags).
+   - "instagram_caption": 220–380 characters (clean takeaway + "Save / Send to a friend" CTA + hashtags).
 4. Keep "header_main" punchy (3–5 words MAX in English/Roman Urdu).
-5. Write RICH, HIGH-CTR SEO metadata (NOT lazy 1-liners!):
-   - "youtube_description": 550–900 characters. Include: (a) an exciting 2-sentence hook summary referencing what happens in the clip, (b) 3 bullet-point highlights ("• ..."), (c) an engaging question CTA to drive comments, (d) subscribe CTA, and (e) 10–12 targeted niche + #Shorts hashtags.
-   - "tiktok_caption": 220–380 characters. Punchy hook opening + 2-line relatable commentary + comment-bait question + 8–10 viral & niche hashtags (#fyp #viral + topic tags).
-   - "instagram_caption": 220–380 characters. Hook + takeaway + "Send this to a friend" CTA + 8–10 hashtags.
 
 Return STRICT JSON ONLY with this structure:
 {{

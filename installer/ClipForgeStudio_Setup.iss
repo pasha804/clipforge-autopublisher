@@ -1,9 +1,9 @@
-; ClipForge Studio v3.1 — Single-File Commercial Windows Setup Installer
-; Compiled with Inno Setup 6 (ISCC.exe) -> ClipForgeStudio_v3.1_Setup.exe
+; ClipForge Studio v3.2 — Single-File Commercial Windows Setup Installer
+; Compiled with Inno Setup 6 (ISCC.exe) -> ClipForgeStudio_v3.2_Setup.exe
 ; Zero personal secrets/cookies/settings are ever included.
 
 #define MyAppName "ClipForge Studio"
-#define MyAppVersion "3.1.0"
+#define MyAppVersion "3.2.0"
 #define MyAppPublisher "ClipForge Studio"
 #define MyAppExeName "ClipForgeStudio.exe"
 #define SourceDir "E:\location\clipforge-autopublisher\dist\ClipForgeStudio"
@@ -20,7 +20,7 @@ DefaultGroupName={#MyAppName}
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 OutputDir={#OutDir}
-OutputBaseFilename=ClipForgeStudio_v3.1_Setup
+OutputBaseFilename=ClipForgeStudio_v3.2_Setup
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern

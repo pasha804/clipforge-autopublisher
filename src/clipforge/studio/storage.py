@@ -90,6 +90,12 @@ class StudioStorage:
             "silent_background_uploads": True,
             "exact_voice_sync": True,
             "daily_slots": ["17:00", "19:00"],
+            "posts_per_day": 2,
+            "caption_language_mode": "auto",
+            "webhook_url": "",
+            "meta_page_id": "",
+            "meta_ig_user_id": "",
+            "meta_access_token": "",
             "launch_at_startup": False,
             "remote_selectors_url": "",
             "roman_urdu_captions": True,
@@ -171,6 +177,20 @@ class StudioStorage:
                 items.append(clip_record)
             self.library_file.write_text(json.dumps(items, indent=2), encoding="utf-8")
             return clip_record
+
+    def delete_clip(self, clip_id: str) -> bool:
+        with _LOCK:
+            if not self.library_file.exists():
+                return False
+            try:
+                items = json.loads(self.library_file.read_text(encoding="utf-8"))
+            except Exception:
+                return False
+            kept = [c for c in items if c.get("id") != clip_id]
+            if len(kept) == len(items):
+                return False
+            self.library_file.write_text(json.dumps(kept, indent=2), encoding="utf-8")
+            return True
 
     def record_upload_result(self, clip_id: str, platform: str, success: bool, detail: str = "") -> dict | None:
         clip = self.get_clip(clip_id)

@@ -13,6 +13,22 @@ from clipforge.publisher.youtube_shorts import publish_youtube_short
 from clipforge.studio.storage import StudioStorage
 
 
+def slots_for_posts_per_day(posts_per_day: int = 2, custom_slots: list[str] | None = None) -> list[str]:
+    """Return balanced daily posting time slots matching 1/day, 2/day, or 3/day drip preference."""
+    n = int(posts_per_day or 0)
+    if n == 1:
+        return [custom_slots[0]] if (custom_slots and len(custom_slots) >= 1) else ["18:00"]
+    if n == 2:
+        if custom_slots and len(custom_slots) >= 2:
+            return custom_slots[:2]
+        return ["13:00", "19:00"]
+    if n >= 3:
+        if custom_slots and len(custom_slots) >= 3:
+            return custom_slots[:3]
+        return ["11:00", "16:00", "20:30"]
+    return custom_slots or ["17:00", "19:00"]
+
+
 def assign_next_daily_slot(
     daily_slots: list[str],
     existing_posts: list[dict],
@@ -163,7 +179,12 @@ class SchedulerWorker:
         post["results"] = results
         post["status"] = "posted" if any_ok else "failed"
         post["last_run_at"] = datetime.now().strftime("%Y-%m-%d %H:%M")
-        return self.storage.upsert_scheduled_post(post)
+        saved = self.storage.upsert_scheduled_post(post)
+        if any_ok and settings.get("webhook_url"):
+            from clipforge.studio.webhooks import emit_webhook_event
+
+            emit_webhook_event(settings["webhook_url"], "scheduled_posted", {"post_id": saved["id"], "results": results})
+        return saved
 
     def process_due_posts(self, now: datetime | None = None) -> list[str]:
         if not self._run_lock.acquire(blocking=False):

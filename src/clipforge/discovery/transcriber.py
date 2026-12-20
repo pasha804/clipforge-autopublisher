@@ -319,8 +319,9 @@ def transcribe_video_local(
     model_size: str = "tiny",
     download_root: Path | None = None,
     word_timestamps: bool = True,
+    language_mode: str = "auto",
 ) -> list[dict]:
-    """Transcribe a cut clip offline via faster-whisper with millisecond word_timestamps for 100% voice sync."""
+    """Transcribe video offline via faster-whisper with millisecond word_timestamps and safe VAD fallback."""
     vid = Path(video_path)
     wav_path = vid.with_suffix(".tmp16k.wav")
     try:
@@ -337,12 +338,22 @@ def transcribe_video_local(
             download_root.mkdir(parents=True, exist_ok=True)
             kwargs["download_root"] = str(download_root)
         model = WhisperModel(model_size, **kwargs)
-        segments, _ = model.transcribe(
-            str(wav_path),
-            beam_size=1,
-            word_timestamps=word_timestamps,
-            vad_filter=True,
-        )
+        trans_kwargs: dict = {
+            "beam_size": 1,
+            "word_timestamps": word_timestamps,
+        }
+        if language_mode == "english":
+            trans_kwargs["language"] = "en"
+
+        try:
+            segments, info = model.transcribe(str(wav_path), vad_filter=True, **trans_kwargs)
+            segments = list(segments)
+        except Exception:
+            # Safe fallback when PyInstaller/ONNX silero_vad asset is missing or raises runtime error
+            segments, info = model.transcribe(str(wav_path), vad_filter=False, **trans_kwargs)
+            segments = list(segments)
+
+        detected_lang = str(getattr(info, "language", "") or "").lower()
         out = []
         for seg in segments:
             text = (seg.text or "").strip()
@@ -370,6 +381,7 @@ def transcribe_video_local(
                     "end_sec": round(float(seg.end), 3),
                     "text": text,
                     "words": words_list,
+                    "detected_language": detected_lang,
                 }
             )
         return out
@@ -379,6 +391,33 @@ def transcribe_video_local(
                 wav_path.unlink()
             except Exception:
                 pass
+
+
+def parse_srt_text_to_cues(srt_text: str, color: str = "yellow", fontsize: int = 62) -> list[SubtitleCue]:
+    """Parse user-edited .srt text back into SubtitleCue objects for 1-click caption re-burning."""
+    cues: list[SubtitleCue] = []
+    blocks = re.split(r"\n\s*\n", (srt_text or "").replace("\r\n", "\n").strip())
+    for blk in blocks:
+        lines = [ln.strip() for ln in blk.splitlines() if ln.strip()]
+        if not lines:
+            continue
+        ts_idx = 0
+        if "-->" not in lines[0] and len(lines) > 1 and "-->" in lines[1]:
+            ts_idx = 1
+        if "-->" not in lines[ts_idx]:
+            continue
+        parts = lines[ts_idx].split("-->")
+        if len(parts) != 2:
+            continue
+        try:
+            s_sec = timestamp_to_seconds(parts[0].strip().replace(",", "."))
+            e_sec = timestamp_to_seconds(parts[1].strip().replace(",", "."))
+        except Exception:
+            continue
+        txt = " ".join(lines[ts_idx + 1 :]).strip()
+        if txt:
+            cues.append(SubtitleCue(start=round(s_sec, 3), end=round(max(s_sec + 0.2, e_sec), 3), text=txt, color=color, fontsize=fontsize))
+    return cues
 
 
 def _fmt_srt_ts(seconds: float) -> str:

@@ -122,6 +122,17 @@ def build_template_filter_complex(
 
     mode = tmpl.layout_mode
     parts: list[str] = []
+    if mode == "none":
+        # Pure original frame fit cleanly inside 1080x1920 with zero borders, zero headers, zero blurs!
+        chain = "[0:v]scale=1080:1920:force_original_aspect_ratio=decrease,pad=1080:1920:(ow-iw)/2:(oh-ih)/2:black"
+        sub_filters = _subtitle_drawtext_filters(subtitles, tmpl, y_pos=1560)
+        if sub_filters:
+            chain += "," + ",".join(sub_filters)
+        chain += "[v]"
+        if has_audio:
+            return f"{chain};[0:a]loudnorm=I={audio_lufs}:LRA=11:TP=-1.5[a]"
+        return chain
+
     if mode != "bubble":
         # Silky dark blurred ambient 9:16 backdrop (transparent feel, zero harsh rectangle borders)
         parts.append(
@@ -248,6 +259,11 @@ def _build_base_layout_parts(
         )
         return parts, 365
 
+    if mode == "none":
+        # Pure original frame fit cleanly inside 1080x1920 with zero borders, zero headers, zero blurs!
+        parts.append("[0:v]scale=1080:1920:force_original_aspect_ratio=decrease,pad=1080:1920:(ow-iw)/2:(oh-ih)/2:black[base]")
+        return parts, 220
+
     if mode != "bubble":
         parts.append(
             "[0:v]scale=270:480:force_original_aspect_ratio=increase,crop=270:480,boxblur=10:2,scale=1080:1920,eq=brightness=-0.18:saturation=1.18[bg]"
@@ -315,8 +331,11 @@ def render_vertical_clip(
     crf: int = 20,
     preset_speed: str = "superfast",
     audio_lufs: int = -14,
+    bg_music_path: Path | str | None = None,
+    bg_music_volume: float = 0.12,
+    mute_original_audio: bool = False,
 ) -> Path:
-    """Render a 1080x1920 MP4 using designer Pillow RGBA overlay + unlimited libass word-pop captions."""
+    """Render a 1080x1920 MP4 using designer Pillow RGBA overlay (or Clean None) + word-pop captions + optional music."""
     from clipforge.discovery.transcriber import write_ass_file
 
     in_path = Path(input_video)
@@ -335,6 +354,9 @@ def render_vertical_clip(
     probe_data = json.loads(probe.stdout or "{}")
     has_audio = any(s.get("codec_type") == "audio" for s in (probe_data.get("streams") or []))
     clip_dur = max(1.0, float((probe_data.get("format") or {}).get("duration") or 30.0))
+
+    music_file = Path(bg_music_path) if bg_music_path and str(bg_music_path).strip() and Path(bg_music_path).exists() else None
+    music_vol = max(0.02, min(1.0, float(bg_music_volume or 0.12)))
 
     overlay_png = out_path.with_suffix(".overlay.png")
     circle_mask_png = out_path.with_suffix(".circle_mask.png")
@@ -367,22 +389,26 @@ def render_vertical_clip(
             no_facecam=no_facecam,
         )
 
-        bar_color = _to_ffmpeg_color(tmpl.secondary_hex if tmpl.layout_mode == "podcast" else tmpl.accent_hex)
-        # Smooth animated retention progress bar growing from 0 -> 1080px along bottom of the clip
-        prog_bar = f"drawbox=x=0:y=1910:w='min(1080,1080*t/{clip_dur:.2f})':h=10:color={bar_color}@0.95:t=fill"
-
-        if sub_list:
-            hl_color = tmpl.secondary_hex if tmpl.layout_mode == "podcast" else tmpl.accent_hex
-            write_ass_file(sub_list, ass_path, highlight_color=hl_color, margin_v=margin_v)
-            ass_esc = str(ass_path.resolve()).replace("\\", "/").replace(":", "\\:").replace("'", "\\'")
-            parts.append("[base][1:v]overlay=0:0[ov]")
-            parts.append(f"[ov]{prog_bar},ass='{ass_esc}'[v]")
+        if tmpl.layout_mode == "none":
+            if sub_list:
+                write_ass_file(sub_list, ass_path, highlight_color=tmpl.accent_hex, margin_v=margin_v)
+                ass_esc = str(ass_path.resolve()).replace("\\", "/").replace(":", "\\:").replace("'", "\\'")
+                parts.append(f"[base]ass='{ass_esc}'[v]")
+            else:
+                parts.append("[base]null[v]")
         else:
-            parts.append(f"[base][1:v]overlay=0:0,{prog_bar}[v]")
+            bar_color = _to_ffmpeg_color(tmpl.secondary_hex if tmpl.layout_mode == "podcast" else tmpl.accent_hex)
+            prog_bar = f"drawbox=x=0:y=1910:w='min(1080,1080*t/{clip_dur:.2f})':h=10:color={bar_color}@0.95:t=fill"
+            if sub_list:
+                hl_color = tmpl.secondary_hex if tmpl.layout_mode == "podcast" else tmpl.accent_hex
+                write_ass_file(sub_list, ass_path, highlight_color=hl_color, margin_v=margin_v)
+                ass_esc = str(ass_path.resolve()).replace("\\", "/").replace(":", "\\:").replace("'", "\\'")
+                parts.append("[base][1:v]overlay=0:0[ov]")
+                parts.append(f"[ov]{prog_bar},ass='{ass_esc}'[v]")
+            else:
+                parts.append(f"[base][1:v]overlay=0:0,{prog_bar}[v]")
 
         fc = ";".join(parts)
-        if has_audio:
-            fc += f";[0:a]loudnorm=I={audio_lufs}:LRA=11:TP=-1.5[a]"
 
         cmd = [
             "ffmpeg",
@@ -393,15 +419,33 @@ def render_vertical_clip(
             "-i",
             str(overlay_png),
         ]
+        next_idx = 2
         if uses_circle_mask:
             cmd.extend(["-i", str(circle_mask_png)])
-        cmd.extend([
-            "-filter_complex",
-            fc,
-            "-map",
-            "[v]",
-        ])
-        if has_audio:
+            next_idx += 1
+        music_idx = None
+        if music_file is not None:
+            cmd.extend(["-stream_loop", "-1", "-i", str(music_file)])
+            music_idx = next_idx
+            next_idx += 1
+
+        output_has_audio = False
+        if music_idx is not None and (not has_audio or mute_original_audio):
+            fc += f";[{music_idx}:a]atrim=0:{clip_dur:.2f},volume={music_vol:.2f},loudnorm=I={audio_lufs}:LRA=11:TP=-1.5[a]"
+            output_has_audio = True
+        elif music_idx is not None and has_audio:
+            fc += (
+                f";[0:a]loudnorm=I={audio_lufs}:LRA=11:TP=-1.5[voice]"
+                f";[{music_idx}:a]atrim=0:{clip_dur:.2f},volume={music_vol:.2f}[bgm]"
+                ";[voice][bgm]amix=inputs=2:duration=first:dropout_transition=2:normalize=0[a]"
+            )
+            output_has_audio = True
+        elif has_audio and not mute_original_audio:
+            fc += f";[0:a]loudnorm=I={audio_lufs}:LRA=11:TP=-1.5[a]"
+            output_has_audio = True
+
+        cmd.extend(["-filter_complex", fc, "-map", "[v]"])
+        if output_has_audio:
             cmd.extend(["-map", "[a]", "-c:a", "aac", "-b:a", "192k"])
         cmd.extend(["-c:v", "libx264", "-preset", preset_speed, "-crf", str(crf), "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(out_path)])
         res = subprocess.run(

@@ -340,6 +340,13 @@ def render_clip_overlay_png(
     """Create a next-level, commercial-grade 1080x1920 RGBA studio overlay PNG for all 10 templates."""
     accent = _hex_to_rgb(tmpl.accent_hex)
     secondary = _hex_to_rgb(tmpl.secondary_hex)
+    dest = Path(out_png)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    if tmpl.layout_mode == "none":
+        # Pure clean transparent overlay (zero header, zero border, zero pills!)
+        Image.new("RGBA", (width, height), (0, 0, 0, 0)).save(dest, format="PNG")
+        return dest
+
     canvas = Image.new("RGBA", (width, height), (0, 0, 0, 0))
 
     mode = tmpl.layout_mode
@@ -537,6 +544,46 @@ def render_clip_overlay_png(
         # Warm golden vertical quote accent markers below video
         d.line([(cx - 110, 1320), (cx + 110, 1320)], fill=(*accent, 160), width=2)
         d.ellipse([cx - 5, 1315, cx + 5, 1325], fill=(*secondary, 255))
+
+    elif mode == "street":
+        # Street Neon Pop (Magenta & Electric Lime)
+        f_tag = _load_display_font(24, "black")
+        tw = int(d.textlength(tmpl.header_label, font=f_tag)) + 64
+        d.rounded_rectangle([cx - tw // 2, 138, cx + tw // 2, 188], radius=12, fill=(*accent, 255))
+        d.text((cx, 163), tmpl.header_label, fill=(255, 255, 255, 255), font=f_tag, anchor="mm")
+        _draw_headline_with_highlight(
+            canvas, main_text, y_start=298, accent=secondary, highlight_fg=(10, 12, 16), font_style="black", font_size=70, max_chars_per_line=17
+        )
+
+    elif mode == "calm":
+        # Calm Editorial Sage (Warm Ivory & Soft Sage Serif)
+        f_kicker = _load_display_font(22, "serif")
+        d.text((cx, 166), tmpl.header_label, fill=(*accent, 240), font=f_kicker, anchor="mm")
+        d.line([(cx - 140, 202), (cx + 140, 202)], fill=(*secondary, 165), width=2)
+        _draw_headline_with_highlight(
+            canvas, main_text, y_start=304, accent=secondary, highlight_fg=(11, 20, 18), font_style="serif", font_size=64, max_chars_per_line=18
+        )
+
+    elif mode == "finance":
+        # Wealth Emerald Grid (Business / Finance High-Trust)
+        f_tag = _load_display_font(22, "mono")
+        lbl = f"$  {tmpl.header_label}  •  {creator_raw[:14]}"
+        tw = int(d.textlength(lbl, font=f_tag)) + 64
+        d.rounded_rectangle([cx - tw // 2, 140, cx + tw // 2, 190], radius=10, fill=(8, 28, 20, 238), outline=(*accent, 235), width=2)
+        d.text((cx, 165), lbl, fill=(*secondary, 255), font=f_tag, anchor="mm")
+        _draw_headline_with_highlight(
+            canvas, main_text, y_start=300, accent=accent, highlight_fg=(6, 18, 13), font_style="black", font_size=66, max_chars_per_line=18
+        )
+
+    elif mode == "impact_red":
+        # Bold Impact Red (Sports / Debate / Hot Take)
+        f_tag = _load_display_font(26, "condensed")
+        tw = int(d.textlength(tmpl.header_label, font=f_tag)) + 76
+        d.rectangle([cx - tw // 2, 136, cx + tw // 2, 190], fill=(*accent, 255))
+        d.text((cx, 163), tmpl.header_label, fill=(255, 255, 255, 255), font=f_tag, anchor="mm")
+        _draw_headline_with_highlight(
+            canvas, main_text, y_start=302, accent=secondary, highlight_fg=(16, 6, 7), font_style="condensed", font_size=74, max_chars_per_line=17
+        )
 
     else:
         # split_stack: OpusClip / Viral Streamer Split Pro (auto-clean if no facecam!)

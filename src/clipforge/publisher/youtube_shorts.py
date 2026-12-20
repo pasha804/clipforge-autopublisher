@@ -259,6 +259,12 @@ def publish_youtube_short(
                 fallback_index=1,
                 clear_first=True,
             )
+            # Dismiss hashtag autocomplete dropdown so it never covers Studio controls or proof screenshot
+            try:
+                page.keyboard.press("Escape")
+                time.sleep(0.3)
+            except Exception:
+                pass
 
             # Select "No, it's not made for kids" (required before Next enables!)
             for kids_sel in (

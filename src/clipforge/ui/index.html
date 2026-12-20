@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>ClipForge Studio v3.1 — AI Clipper, Multi-Key Failover &amp; Auto-Poster</title>
+<title>ClipForge Studio v3.2 — AI Clipper, Multi-Key Failover &amp; Auto-Poster</title>
 <link rel="icon" type="image/png" href="/brand/clipforge_icon.png">
 <link rel="shortcut icon" href="/favicon.ico">
 <style>
@@ -604,7 +604,7 @@
     <img class="intro-logo" src="/brand/clipforge_icon.png" alt="ClipForge Studio">
   </div>
   <div class="intro-title">CLIPFORGE</div>
-  <div class="intro-sub">AI Video Automation · v3.1</div>
+  <div class="intro-sub">AI Video Automation · v3.2</div>
   <div class="intro-bar"><div class="intro-bar-fill"></div></div>
   <div class="intro-hint">Initializing AI Engine, FFmpeg &amp; Social Vault…</div>
 </div>
@@ -616,7 +616,7 @@
       <div style="display:flex; align-items:center; gap:10px;">
         <img src="/brand/clipforge_icon.png" alt="ClipForge" style="width:36px; height:36px; border-radius:9px; border:1px solid rgba(56,189,248,0.4);">
         <div>
-          <div style="font-size:10.5px; color:#38BDF8; font-weight:800; letter-spacing:1.2px; text-transform:uppercase;">Commercial Guided Setup · ClipForge Studio v3.1</div>
+          <div style="font-size:10.5px; color:#38BDF8; font-weight:800; letter-spacing:1.2px; text-transform:uppercase;">Commercial Guided Setup · ClipForge Studio v3.2</div>
           <h2 style="font-size:20px; margin-top:2px;">Setup Your Automated Clipping Studio</h2>
         </div>
       </div>
@@ -700,6 +700,38 @@
   </div>
 </div>
 
+<!-- Editable Draft & Captions Studio Modal (Mode 2 & Clips/Parts) -->
+<div id="draft-editor-modal" class="modal-backdrop">
+  <div class="modal-card" style="max-width:740px; max-height:90vh; overflow-y:auto;">
+    <div style="font-size:11px; color:#38BDF8; font-weight:800; letter-spacing:1px; text-transform:uppercase;">Editable Draft &amp; Caption Studio</div>
+    <h3 style="font-size:18px; margin-top:4px;">Edit SEO Pack &amp; Synced Captions (.SRT)</h3>
+    <div style="margin-top:12px;">
+      <label>YouTube Title</label>
+      <input type="text" id="de-title">
+    </div>
+    <div class="grid-2" style="margin-top:10px;">
+      <div>
+        <label>YouTube SEO Description &amp; Hashtags</label>
+        <textarea id="de-yt-desc" style="min-height:110px;"></textarea>
+      </div>
+      <div>
+        <label>TikTok / Instagram / Facebook Caption</label>
+        <textarea id="de-tt-cap" style="min-height:110px;"></textarea>
+      </div>
+    </div>
+    <div style="margin-top:10px;">
+      <label>Editable Synced Captions (.SRT — tweak any word &amp; click Re-Burn!)</label>
+      <textarea id="de-srt" style="min-height:150px; font-family:Consolas, monospace; font-size:12px;"></textarea>
+    </div>
+    <div id="de-msg" class="inline-msg"></div>
+    <div style="display:flex; justify-content:flex-end; gap:8px; margin-top:14px; flex-wrap:wrap;">
+      <button class="btn btn-secondary" onclick="closeDraftModal()">Close</button>
+      <button class="btn" onclick="saveDraftChanges(false)">💾 Save Draft Only</button>
+      <button class="btn btn-emerald" onclick="saveDraftChanges(true)">🔥 Save &amp; Re-Burn Captions on Video</button>
+    </div>
+  </div>
+</div>
+
 <!-- 1-Click Schedule & Sleep Modal for Dashboard Clips -->
 <div id="clip-sched-modal" class="modal-backdrop">
   <div class="modal-card" style="max-width:480px;">
@@ -736,7 +768,7 @@
       <div class="brand-row">
         <img class="brand-logo-img" src="/brand/clipforge_icon.png" alt="ClipForge">
         <div>
-          <div class="brand-kicker" style="color:#38BDF8;">ClipForge Studio v3.1</div>
+          <div class="brand-kicker" style="color:#38BDF8;">ClipForge Studio v3.2</div>
           <h1>AI Clipper &amp; Poster</h1>
         </div>
       </div>
@@ -786,14 +818,30 @@
     </div>
 
     <div class="panel">
-      <div class="panel-title">Step 1 · Source Video, Category &amp; Clip Count</div>
+      <div class="panel-title">Choose Workflow Mode</div>
+      <div style="display:flex; gap:10px; flex-wrap:wrap; margin-bottom:14px;">
+        <button id="mode-btn-clips" class="btn btn-sm" onclick="setStudioMode('clips')">⚡ 1. AI Viral Clips (Auto-Pick)</button>
+        <button id="mode-btn-full" class="btn btn-secondary btn-sm" onclick="setStudioMode('full_caption')">📝 2. Full Video Captioner &amp; Draft</button>
+        <button id="mode-btn-parts" class="btn btn-secondary btn-sm" onclick="setStudioMode('parts')">🎬 3. Sequential Parts Splitter (Part 1, 2, 3…)</button>
+      </div>
+      <div id="mode-desc" style="font-size:12.5px; color:var(--muted); margin-bottom:12px;">
+        AI selects top viral moments (with automatic backup backfill so you always get your exact clip count!).
+      </div>
+
       <div class="grid-4">
         <div style="grid-column: span 2;">
-          <label>YouTube Stream / Video / Podcast URL (or Local MP4 Path)</label>
-          <input type="text" id="inp-url" placeholder="https://www.youtube.com/live/... or E:\videos\podcast.mp4">
+          <label>YouTube URL or Upload Local Video (.mp4 / .mov / .mkv)</label>
+          <div style="display:flex; gap:8px;">
+            <input type="text" id="inp-url" placeholder="https://www.youtube.com/watch?v=... or E:\videos\video.mp4">
+            <label class="btn btn-secondary btn-sm" style="margin:0; cursor:pointer; white-space:nowrap; display:inline-flex; align-items:center;">
+              📁 Upload Video
+              <input type="file" id="inp-video-file" accept="video/*" style="display:none;" onchange="uploadSourceVideo(this)">
+            </label>
+          </div>
+          <div id="inp-video-msg" style="font-size:11px; color:#34D399; margin-top:4px;"></div>
         </div>
         <div>
-          <label>Content Category / Niche (for SEO)</label>
+          <label>Content Category / Niche</label>
           <select id="inp-category">
             <option value="gaming">Gaming / Streams</option>
             <option value="podcast">Podcast / Interviews</option>
@@ -804,7 +852,7 @@
             <option value="comedy">Comedy / Entertainment</option>
           </select>
         </div>
-        <div>
+        <div id="box-clip-count">
           <label>How Many Clips (1–6)</label>
           <select id="inp-count">
             <option value="1">1 Clip</option>
@@ -815,29 +863,81 @@
             <option value="6">6 Clips</option>
           </select>
         </div>
+        <div id="box-parts-ctrl" style="display:none;">
+          <label>Split Into Exact Parts</label>
+          <select id="inp-part-count">
+            <option value="2">2 Parts</option>
+            <option value="3">3 Parts</option>
+            <option value="4">4 Parts</option>
+            <option value="5" selected>5 Parts</option>
+            <option value="6">6 Parts</option>
+            <option value="8">8 Parts</option>
+            <option value="10">10 Parts</option>
+            <option value="12">12 Parts</option>
+          </select>
+        </div>
       </div>
-      <div class="grid-3" style="margin-top:12px;">
+
+      <div class="grid-4" style="margin-top:12px;">
         <div>
-          <label>Creator / Streamer Name (for SEO &amp; Header)</label>
+          <label>Creator / Streamer Name</label>
           <input type="text" id="inp-streamer" value="Creator">
         </div>
         <div>
-          <label>Topic / Game / Podcast Name</label>
+          <label>Topic / Game / Series Name</label>
           <input type="text" id="inp-game" value="Highlights">
         </div>
         <div>
-          <label>Facecam Crop Preset (Auto-Guards No-Facecam Gaming)</label>
+          <label>Caption Language Rule</label>
+          <select id="inp-lang-mode">
+            <option value="auto" selected>Auto (English→EN · Urdu/Hindi→Roman Urdu)</option>
+            <option value="roman_urdu">Force Roman Urdu (No Hindi/Urdu Script)</option>
+            <option value="english">Force English</option>
+          </select>
+        </div>
+        <div>
+          <label>Drip Schedule Speed (Parts/Clips)</label>
+          <select id="inp-posts-per-day">
+            <option value="1">1 Post / Day</option>
+            <option value="2" selected>2 Posts / Day</option>
+            <option value="3">3 Posts / Day</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="grid-3" style="margin-top:12px; align-items:end;">
+        <div>
+          <label>Facecam Crop Preset</label>
           <select id="inp-preset">
             <option value="">Auto Smart Face-Lock (Recommended)</option>
             <option value="default_bottom_left">Bottom-Left Facecam</option>
             <option value="top_right_cam">Top-Right Facecam</option>
           </select>
         </div>
+        <div>
+          <label>Optional Background Song (.mp3 / .wav / .m4a)</label>
+          <div style="display:flex; gap:8px;">
+            <input type="text" id="inp-music-path" placeholder="Optional — upload or paste path">
+            <label class="btn btn-secondary btn-sm" style="margin:0; cursor:pointer; white-space:nowrap; display:inline-flex; align-items:center;">
+              🎵 Song
+              <input type="file" id="inp-music-file" accept="audio/*" style="display:none;" onchange="uploadBgMusic(this)">
+            </label>
+          </div>
+        </div>
+        <div style="display:flex; gap:10px; align-items:center;">
+          <div style="flex:1;">
+            <label>Song Volume (<span id="bgm-vol-lbl">12%</span>)</label>
+            <input type="range" id="inp-music-vol" min="2" max="60" value="12" oninput="document.getElementById('bgm-vol-lbl').textContent=this.value+'%'" style="padding:0;">
+          </div>
+          <label class="check-row" style="margin-bottom:6px; font-size:12px;">
+            <input type="checkbox" id="inp-mute-orig"> Mute Voice
+          </label>
+        </div>
       </div>
     </div>
 
     <div class="panel">
-      <div class="panel-title">Step 2 · Choose From 10 Studio-Grade 9:16 Templates (With Voice-Locked Captions)</div>
+      <div class="panel-title">Step 2 · Choose Template: None (Clean Original) or 15 Studio Designs</div>
       <div id="template-grid" class="template-grid"></div>
     </div>
 
@@ -887,10 +987,16 @@
   <section id="tab-dashboard" class="tab">
     <div class="page-header">
       <div>
-        <h2>Local Clips Dashboard</h2>
-        <p id="dash-storage-hint">All rendered clips are saved locally and tracked with live upload confirmation.</p>
+        <h2>Clips, Parts &amp; Editable Drafts Dashboard</h2>
+        <p id="dash-storage-hint">Preview, edit captions/SEO drafts, re-burn captions, publish, or schedule across days.</p>
       </div>
-      <button class="btn btn-secondary" onclick="loadClips()">Refresh Library</button>
+      <div style="display:flex; gap:8px; flex-wrap:wrap;">
+        <button class="btn btn-secondary btn-sm" onclick="setClipFilter('all')">All</button>
+        <button class="btn btn-secondary btn-sm" onclick="setClipFilter('drafts')">📝 Drafts</button>
+        <button class="btn btn-secondary btn-sm" onclick="setClipFilter('parts')">🎬 Parts</button>
+        <button class="btn btn-secondary btn-sm" onclick="setClipFilter('uploaded')">✓ Uploaded</button>
+        <button class="btn btn-secondary" onclick="loadClips()">Refresh Library</button>
+      </div>
     </div>
     <div id="clips-grid" class="clips-grid"></div>
   </section>
@@ -967,6 +1073,31 @@
       <button class="btn btn-secondary" onclick="loadAccounts()">Refresh Status</button>
     </div>
     <div id="accounts-grid" class="grid-2"></div>
+
+    <div class="panel" style="margin-top:18px;">
+      <div class="panel-title">Official Meta Graph API (Optional · Zero Browser / Zero reCAPTCHA for FB &amp; IG)</div>
+      <p style="font-size:12.5px; color:var(--muted); margin-bottom:12px;">
+        Prefer official API publishing without browser login checks? Paste your Facebook Page ID, Instagram Business User ID, and Meta Page Access Token below.
+      </p>
+      <div class="grid-3">
+        <div>
+          <label>Facebook Page ID</label>
+          <input type="text" id="set-meta-page-id" placeholder="e.g. 123456789012345" oninput="scheduleAutoSaveSettings(400)">
+        </div>
+        <div>
+          <label>Instagram Business User ID</label>
+          <input type="text" id="set-meta-ig-id" placeholder="e.g. 178414000000000" oninput="scheduleAutoSaveSettings(400)">
+        </div>
+        <div>
+          <label>Meta Page Access Token</label>
+          <input type="password" id="set-meta-token" placeholder="EAA..." oninput="scheduleAutoSaveSettings(400)">
+        </div>
+      </div>
+      <div style="margin-top:10px; display:flex; align-items:center; gap:12px;">
+        <button class="btn btn-secondary btn-sm" onclick="testMetaGraphToken()">Test Official Meta API Token</button>
+        <span id="meta-test-msg" style="font-size:12.5px;"></span>
+      </div>
+    </div>
   </section>
 
   <!-- TAB 5: AI, LICENSE & SYSTEM SETTINGS -->
@@ -1074,6 +1205,10 @@
           <label>Remote Playwright Selectors JSON URL (Optional)</label>
           <input type="text" id="set-remote-sel" placeholder="https://raw.githubusercontent.com/.../selectors.json" onchange="scheduleAutoSaveSettings(0)">
         </div>
+      </div>
+      <div style="margin-top:12px;">
+        <label>Outgoing n8n / Telegram / Slack Webhook URL (Optional — fires on Draft Ready, Upload &amp; Job Done)</label>
+        <input type="text" id="set-webhook-url" placeholder="https://your-n8n.example/webhook/clipforge" oninput="scheduleAutoSaveSettings(500)" onchange="scheduleAutoSaveSettings(0)">
       </div>
       <div style="margin-top:14px; display:flex; flex-direction:column; gap:10px;">
         <label class="check-row">
@@ -1399,6 +1534,12 @@ async function loadSettings() {
   document.getElementById('set-storage-dir').value = s.storage_dir || '';
   document.getElementById('set-browser').value = s.browser_channel || 'auto';
   document.getElementById('set-remote-sel').value = s.remote_selectors_url || '';
+  const whEl = document.getElementById('set-webhook-url'); if (whEl) whEl.value = s.webhook_url || '';
+  const mpEl = document.getElementById('set-meta-page-id'); if (mpEl) mpEl.value = s.meta_page_id || '';
+  const miEl = document.getElementById('set-meta-ig-id'); if (miEl) miEl.value = s.meta_ig_user_id || '';
+  const mtEl = document.getElementById('set-meta-token'); if (mtEl) mtEl.value = s.meta_access_token || '';
+  const ppdEl = document.getElementById('inp-posts-per-day'); if (ppdEl && s.posts_per_day) ppdEl.value = String(s.posts_per_day);
+  const lmEl = document.getElementById('inp-lang-mode'); if (lmEl && s.caption_language_mode) lmEl.value = s.caption_language_mode;
   document.getElementById('set-silent-uploads').checked = (s.silent_background_uploads !== false);
   document.getElementById('set-exact-sync').checked = (s.exact_voice_sync !== false);
   document.getElementById('set-roman-urdu').checked = (s.roman_urdu_captions !== false);
@@ -1427,6 +1568,12 @@ function _buildSettingsPayload() {
     storage_dir: document.getElementById('set-storage-dir').value.trim(),
     browser_channel: document.getElementById('set-browser').value,
     remote_selectors_url: document.getElementById('set-remote-sel').value.trim(),
+    webhook_url: (document.getElementById('set-webhook-url') || {}).value ? document.getElementById('set-webhook-url').value.trim() : '',
+    meta_page_id: (document.getElementById('set-meta-page-id') || {}).value ? document.getElementById('set-meta-page-id').value.trim() : '',
+    meta_ig_user_id: (document.getElementById('set-meta-ig-id') || {}).value ? document.getElementById('set-meta-ig-id').value.trim() : '',
+    meta_access_token: (document.getElementById('set-meta-token') || {}).value ? document.getElementById('set-meta-token').value.trim() : '',
+    posts_per_day: parseInt((document.getElementById('inp-posts-per-day') || {}).value || '2', 10) || 2,
+    caption_language_mode: (document.getElementById('inp-lang-mode') || {}).value || 'auto',
     silent_background_uploads: document.getElementById('set-silent-uploads').checked,
     exact_voice_sync: document.getElementById('set-exact-sync').checked,
     roman_urdu_captions: document.getElementById('set-roman-urdu').checked,
@@ -1706,9 +1853,144 @@ async function scanViralMoments() {
   }
 }
 
+let currentStudioMode = 'clips';
+let currentClipFilter = 'all';
+let editingDraftClipId = '';
+
+function setStudioMode(mode) {
+  currentStudioMode = mode;
+  ['clips', 'full', 'parts'].forEach(m => {
+    const btn = document.getElementById('mode-btn-' + m);
+    if (!btn) return;
+    const isAct = (m === 'clips' && mode === 'clips') || (m === 'full' && mode === 'full_caption') || (m === 'parts' && mode === 'parts');
+    btn.className = isAct ? 'btn btn-sm' : 'btn btn-secondary btn-sm';
+  });
+  const countBox = document.getElementById('box-clip-count');
+  const partsBox = document.getElementById('box-parts-ctrl');
+  const scanBtn = document.getElementById('btn-scan');
+  const startBtn = document.getElementById('btn-start');
+  const desc = document.getElementById('mode-desc');
+  if (mode === 'clips') {
+    countBox.style.display = 'block';
+    partsBox.style.display = 'none';
+    scanBtn.style.display = 'inline-flex';
+    startBtn.textContent = '⚡ 1-Click Auto-Pilot (Pick, Edit & Upload)';
+    desc.textContent = 'AI selects top viral moments (with automatic backup backfill so you always get your exact clip count!).';
+  } else if (mode === 'full_caption') {
+    countBox.style.display = 'none';
+    partsBox.style.display = 'none';
+    scanBtn.style.display = 'none';
+    startBtn.textContent = '📝 Caption Full Video & Save Editable Draft';
+    desc.textContent = 'NO clipping! Adds full synced captions (English→EN, Urdu/Hindi→Roman Urdu), optional song, SEO draft & saves to Drafts tab.';
+  } else {
+    countBox.style.display = 'none';
+    partsBox.style.display = 'block';
+    scanBtn.style.display = 'none';
+    startBtn.textContent = '🎬 Split Into Parts, Post #1 & Drip-Schedule Rest';
+    desc.textContent = 'Splits full video sequentially into exact Part 1, Part 2, Part 3… with captions & templates. Posts #1 now, auto-schedules rest!';
+  }
+}
+
+async function uploadSourceVideo(input) {
+  if (!input.files || !input.files.length) return;
+  const msg = document.getElementById('inp-video-msg');
+  msg.style.color = 'var(--amber)';
+  msg.textContent = 'Uploading local video into studio workspace…';
+  const fd = new FormData();
+  fd.append('file', input.files[0]);
+  const res = await fetch('/api/media/upload', { method: 'POST', body: fd });
+  const data = await res.json();
+  if (res.ok) {
+    document.getElementById('inp-url').value = data.path;
+    msg.style.color = '#34D399';
+    msg.textContent = `✓ Loaded local video: ${data.filename}`;
+  } else {
+    msg.style.color = '#F87171';
+    msg.textContent = '✗ Video upload failed';
+  }
+}
+
+async function uploadBgMusic(input) {
+  if (!input.files || !input.files.length) return;
+  const fd = new FormData();
+  fd.append('file', input.files[0]);
+  const res = await fetch('/api/media/upload', { method: 'POST', body: fd });
+  const data = await res.json();
+  if (res.ok) {
+    document.getElementById('inp-music-path').value = data.path;
+  }
+}
+
+async function testMetaGraphToken() {
+  await saveSettings(true);
+  const msg = document.getElementById('meta-test-msg');
+  msg.style.color = 'var(--amber)';
+  msg.textContent = 'Verifying official Meta Graph API token…';
+  const res = await fetch('/api/settings/test-meta', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      access_token: document.getElementById('set-meta-token').value.trim(),
+      page_id: document.getElementById('set-meta-page-id').value.trim(),
+      ig_user_id: document.getElementById('set-meta-ig-id').value.trim()
+    })
+  });
+  const data = await res.json();
+  msg.style.color = data.ok ? '#34D399' : '#F87171';
+  msg.textContent = data.message;
+}
+
+function setClipFilter(f) {
+  currentClipFilter = f;
+  loadClips();
+}
+
+async function openDraftModal(clipId) {
+  editingDraftClipId = clipId;
+  const res = await fetch(`/api/clips/${clipId}/draft`);
+  const d = await res.json();
+  document.getElementById('de-title').value = d.youtube_title || '';
+  document.getElementById('de-yt-desc').value = d.youtube_description || '';
+  document.getElementById('de-tt-cap').value = d.tiktok_caption || '';
+  document.getElementById('de-srt').value = d.srt_text || '';
+  document.getElementById('de-msg').textContent = '';
+  document.getElementById('draft-editor-modal').classList.add('open');
+}
+
+function closeDraftModal() {
+  document.getElementById('draft-editor-modal').classList.remove('open');
+}
+
+async function saveDraftChanges(reburn = false) {
+  const msg = document.getElementById('de-msg');
+  msg.style.color = 'var(--amber)';
+  msg.textContent = reburn ? 'Saving & re-burning edited captions onto video…' : 'Saving draft…';
+  const res = await fetch(`/api/clips/${editingDraftClipId}/update-draft`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      youtube_title: document.getElementById('de-title').value.trim(),
+      youtube_description: document.getElementById('de-yt-desc').value.trim(),
+      tiktok_caption: document.getElementById('de-tt-cap').value.trim(),
+      instagram_caption: document.getElementById('de-tt-cap').value.trim(),
+      srt_text: document.getElementById('de-srt').value,
+      reburn: reburn
+    })
+  });
+  const data = await res.json();
+  if (res.ok) {
+    msg.style.color = '#34D399';
+    msg.textContent = reburn ? '✓ Draft saved & captions re-burned onto video!' : '✓ Draft SEO & captions saved!';
+    loadClips();
+  } else {
+    msg.style.color = '#F87171';
+    msg.textContent = '✗ ' + (data.detail || 'Could not save draft');
+  }
+}
+
 async function startPipeline(useScannedSelection = false) {
   const url = document.getElementById('inp-url').value.trim();
-  if (!url) { alert('Please enter a YouTube stream/video URL or local MP4 path.'); return; }
+  if (!url) { alert('Please enter a YouTube URL or upload a local video file.'); return; }
 
   let pickedPlans = null;
   if (useScannedSelection) {
@@ -1722,9 +2004,10 @@ async function startPipeline(useScannedSelection = false) {
   btn.disabled = true;
   if (btnPick) btnPick.disabled = true;
   document.getElementById('job-panel').style.display = 'block';
-  document.getElementById('job-logs').textContent = 'Launching ClipForge AI pipeline...';
+  document.getElementById('job-logs').textContent = 'Launching ClipForge v3.2 pipeline…';
   document.getElementById('job-bar').style.width = '8%';
 
+  const partCountVal = currentStudioMode === 'parts' ? parseInt(document.getElementById('inp-part-count').value, 10) : 0;
   const res = await fetch('/api/jobs', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -1740,7 +2023,15 @@ async function startPipeline(useScannedSelection = false) {
       auto_schedule_rest: document.getElementById('inp-autosched-rest').checked,
       trim_silence: document.getElementById('inp-trim-silence').checked,
       selected_plans: pickedPlans,
-      scan_id: useScannedSelection ? lastScanId : ''
+      scan_id: useScannedSelection ? lastScanId : '',
+      mode: currentStudioMode,
+      part_count: partCountVal,
+      caption_language_mode: document.getElementById('inp-lang-mode').value,
+      bg_music_path: document.getElementById('inp-music-path').value.trim(),
+      bg_music_volume: (parseFloat(document.getElementById('inp-music-vol').value) || 12) / 100.0,
+      mute_original_audio: document.getElementById('inp-mute-orig').checked,
+      posts_per_day: parseInt(document.getElementById('inp-posts-per-day').value, 10) || 2,
+      save_as_draft: (currentStudioMode === 'full_caption')
     })
   });
   const data = await res.json();
@@ -1782,8 +2073,11 @@ async function pollJob() {
 async function loadClips() {
   const res = await fetch('/api/clips');
   const data = await res.json();
-  const clips = data.clips || [];
+  let clips = data.clips || [];
   document.getElementById('clip-badge').textContent = clips.length;
+  if (currentClipFilter === 'drafts') clips = clips.filter(c => c.is_draft && !c.uploaded);
+  else if (currentClipFilter === 'parts') clips = clips.filter(c => c.mode === 'parts' || c.part_label);
+  else if (currentClipFilter === 'uploaded') clips = clips.filter(c => c.uploaded);
   const grid = document.getElementById('clips-grid');
   if (!clips.length) {
     grid.innerHTML = '<div class="panel" style="grid-column:1/-1; color:var(--muted);">No clips rendered yet. Use Tab 1 to generate viral clips with synchronized captions.</div>';
@@ -1825,6 +2119,7 @@ async function loadClips() {
         <div style="display:flex; gap:6px; flex-wrap:wrap; margin-top:auto;">
           <button class="btn btn-emerald btn-sm" onclick="manualPublish('${c.id}', ['youtube','tiktok'], this)">🚀 Upload YT + TikTok</button>
           <button class="btn btn-sm" onclick="openClipSchedModal('${c.id}', '${(c.title || '').replace(/'/g, '')}')">⏰ Schedule</button>
+          <button class="btn btn-secondary btn-sm" onclick="openDraftModal('${c.id}')">✏️ Edit Draft</button>
           <button class="btn btn-secondary btn-sm" onclick="manualPublish('${c.id}', ['instagram','facebook'], this)">IG + FB</button>
         </div>
       </div>`;

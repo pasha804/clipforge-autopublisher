@@ -97,6 +97,8 @@ def build():
         "cv2",
         "--collect-all",
         "patchright",
+        "--collect-data",
+        "faster_whisper",
         "--collect-submodules",
         "yt_dlp.extractor",
         "--exclude-module",

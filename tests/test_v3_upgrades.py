@@ -631,6 +631,229 @@ class TestClipForgeV3Upgrades(unittest.TestCase):
         self.assertIn("Oops", _check_youtube_upload_errors(_P("Oops, something went wrong")))
         self.assertIsNone(_check_youtube_upload_errors(_P("Upload complete ... Processing will begin shortly")))
 
+    def test_tiktok_strict_verification_rejects_unchanged_count(self):
+        from clipforge.publisher.tiktok import parse_tiktok_posts_count, verify_tiktok_post_landed
+
+        self.assertEqual(parse_tiktok_posts_count("Content\nPosts 20\nDrafts 0"), 20)
+        self.assertIsNone(parse_tiktok_posts_count("Loading TikTok Studio..."))
+
+        # Exact C-drive forensic regression: Posts 20 -> 20 with stale duplicate caption MUST return False!
+        self.assertFalse(
+            verify_tiktok_post_landed(
+                before_count=20,
+                after_count=20,
+                after_body="Posts 20 Drafts 0 Highlight #1 from He was BETRAYED",
+                caption="Highlight #1 from He was BETRAYED",
+            )
+        )
+        # Posts 20 -> 21 genuinely succeeded -> True!
+        self.assertTrue(
+            verify_tiktok_post_landed(
+                before_count=20,
+                after_count=21,
+                after_body="Posts 21 Drafts 0 New clip live",
+                caption="New clip live",
+            )
+        )
+        # When baseline unavailable, exact long snippet match can verify
+        self.assertTrue(
+            verify_tiktok_post_landed(
+                before_count=None,
+                after_count=None,
+                after_body="uploaded video brand new viral hook title here",
+                caption="brand new viral hook title here",
+            )
+        )
+
+    def test_sequential_parts_splitter_exact_count_and_sentence_snap(self):
+        from clipforge.discovery.parts_splitter import build_sequential_part_plans
+
+        cues = [
+            {"start_sec": 0.0, "end_sec": 58.2, "text": "Part one ending"},
+            {"start_sec": 62.0, "end_sec": 122.4, "text": "Part two ending"},
+            {"start_sec": 123.0, "end_sec": 178.0, "text": "Part three ending"},
+        ]
+        parts = build_sequential_part_plans(
+            total_duration=180.0,
+            video_title="Epic Documentary",
+            streamer="Pasha",
+            game="History",
+            part_count=3,
+            cues=cues,
+        )
+        self.assertEqual(len(parts), 3)
+        self.assertEqual(parts[0]["part_label"], "Part 1/3")
+        self.assertEqual(parts[2]["part_label"], "Part 3/3")
+        # Interior cut should snap to cue boundary 58.2 instead of raw 60.0
+        self.assertAlmostEqual(parts[0]["end_sec"], 58.2, places=1)
+        self.assertAlmostEqual(parts[1]["start_sec"], 58.2, places=1)
+        self.assertIn("Part 1/3", parts[0]["youtube_title"])
+        self.assertIn("Part 2", parts[0]["tiktok_caption"])
+
+        # Fixed duration mode (e.g. 60s parts on 250s video -> 5 parts covering entire timeline)
+        dur_parts = build_sequential_part_plans(
+            total_duration=250.0,
+            video_title="Podcast Full",
+            part_duration_sec=60.0,
+        )
+        self.assertGreaterEqual(len(dur_parts), 4)
+        self.assertEqual(dur_parts[-1]["end_sec"], 250.0)
+
+    def test_slots_for_posts_per_day_and_drip_schedule(self):
+        from clipforge.studio.scheduler_worker import slots_for_posts_per_day
+
+        self.assertEqual(len(slots_for_posts_per_day(1)), 1)
+        self.assertEqual(len(slots_for_posts_per_day(2)), 2)
+        self.assertEqual(len(slots_for_posts_per_day(3)), 3)
+        self.assertEqual(slots_for_posts_per_day(1, ["20:00"]), ["20:00"])
+        self.assertEqual(slots_for_posts_per_day(2, ["10:00", "18:00", "22:00"]), ["10:00", "18:00"])
+
+    def test_parse_srt_text_to_cues_roundtrip(self):
+        from clipforge.discovery.transcriber import parse_srt_text_to_cues, write_srt_file
+        from clipforge.editor.renderer import SubtitleCue
+
+        orig = [
+            SubtitleCue(start=0.5, end=2.25, text="Assalam o Alaikum dosto"),
+            SubtitleCue(start=2.5, end=5.0, text="Yeh full video caption test hai"),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            p = write_srt_file(orig, Path(tmp) / "test.srt")
+            parsed = parse_srt_text_to_cues(p.read_text(encoding="utf-8"))
+        self.assertEqual(len(parsed), 2)
+        self.assertAlmostEqual(parsed[0].start, 0.5, places=2)
+        self.assertEqual(parsed[0].text, "Assalam o Alaikum dosto")
+        self.assertEqual(parsed[1].text, "Yeh full video caption test hai")
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "FFmpeg required")
+    def test_render_none_template_with_bg_music_mix_real_ffmpeg(self):
+        from clipforge.editor.renderer import SubtitleCue, probe_video_info, render_vertical_clip
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            tmp_path = Path(tmp)
+            src = tmp_path / "src.mp4"
+            bgm = tmp_path / "bgm.mp3"
+            out = tmp_path / "clean_mix.mp4"
+            subprocess.run(
+                [
+                    "ffmpeg", "-y",
+                    "-f", "lavfi", "-i", "testsrc=duration=2:size=1280x720:rate=15",
+                    "-f", "lavfi", "-i", "sine=frequency=440:duration=2",
+                    "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", str(src),
+                ],
+                capture_output=True,
+                check=True,
+            )
+            subprocess.run(
+                [
+                    "ffmpeg", "-y",
+                    "-f", "lavfi", "-i", "sine=frequency=220:duration=1",
+                    "-c:a", "libmp3lame", str(bgm),
+                ],
+                capture_output=True,
+                check=True,
+            )
+            render_vertical_clip(
+                input_video=src,
+                output_video=out,
+                header_top="",
+                header_main="",
+                template_id="none",
+                subtitles=[SubtitleCue(start=0.1, end=1.8, text="CLEAN NO BORDER TEST")],
+                preset_speed="ultrafast",
+                bg_music_path=bgm,
+                bg_music_volume=0.15,
+            )
+            self.assertTrue(out.exists())
+            info = probe_video_info(out)
+            self.assertEqual(info["width"], 1080)
+            self.assertEqual(info["height"], 1920)
+            self.assertGreater(out.stat().st_size, 5000)
+
+    def test_draft_crud_and_media_upload_endpoints(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            app = create_app(data_root=tmp, start_scheduler=False)
+            client = TestClient(app)
+
+            # Activate license for protected endpoints
+            mid = get_machine_fingerprint()
+            valid_key = generate_license_key("DraftTester", machine_id=mid, tier="PRO", days_valid=1, version=3)
+            self.assertEqual(client.post("/api/license/activate", json={"license_key": valid_key}).status_code, 200)
+
+            # Test direct local media upload endpoint
+            r_up = client.post(
+                "/api/media/upload",
+                files={"file": ("my_song.mp3", b"fake-mp3-bytes", "audio/mpeg")},
+            )
+            self.assertEqual(r_up.status_code, 200)
+            self.assertTrue(Path(r_up.json()["path"]).exists())
+
+            # Seed a draft clip with .srt sidecar
+            from clipforge.studio.storage import StudioStorage
+
+            st = StudioStorage(data_root=tmp)
+            srt_file = Path(tmp) / "draft1.srt"
+            srt_file.write_text("1\n00:00:00,000 --> 00:00:02,000\nOriginal caption\n", encoding="utf-8")
+            vid_file = Path(tmp) / "draft1.mp4"
+            vid_file.write_bytes(b"mp4-bytes")
+            st.upsert_clip(
+                {
+                    "id": "draft_c01",
+                    "title": "Old Draft Title",
+                    "youtube_title": "Old YT Title",
+                    "youtube_description": "Old desc",
+                    "tiktok_caption": "Old tiktok",
+                    "video_path": str(vid_file),
+                    "thumbnail_path": str(vid_file),
+                    "srt_path": str(srt_file),
+                    "is_draft": True,
+                }
+            )
+
+            r_get = client.get("/api/clips/draft_c01/draft")
+            self.assertEqual(r_get.status_code, 200)
+            self.assertIn("Original caption", r_get.json()["srt_text"])
+
+            r_upd = client.post(
+                "/api/clips/draft_c01/update-draft",
+                json={
+                    "youtube_title": "New Viral YT Title #Shorts",
+                    "youtube_description": "Updated rich SEO description",
+                    "tiktok_caption": "Updated TikTok caption #fyp",
+                    "srt_text": "1\n00:00:00,000 --> 00:00:02,000\nEdited Roman Urdu caption\n",
+                    "reburn": False,
+                },
+            )
+            self.assertEqual(r_upd.status_code, 200)
+            self.assertIn("Edited Roman Urdu caption", srt_file.read_text(encoding="utf-8"))
+            self.assertEqual(r_upd.json()["clip"]["youtube_title"], "New Viral YT Title #Shorts")
+
+    def test_meta_graph_verify_validation_and_webhook_helper(self):
+        from unittest.mock import MagicMock, patch
+        from clipforge.publisher.meta_graph import verify_meta_token
+        from clipforge.studio.webhooks import emit_webhook_event
+
+        ok_empty, msg_empty = verify_meta_token("")
+        self.assertFalse(ok_empty)
+        self.assertIn("empty", msg_empty.lower())
+
+        fake_ok = MagicMock(status_code=200)
+        fake_ok.json.return_value = {"id": "12345", "name": "Pasha Page"}
+        with patch("clipforge.publisher.meta_graph.httpx.get", return_value=fake_ok):
+            ok, msg = verify_meta_token("EAAB-test", page_id="999", ig_user_id="888")
+        self.assertTrue(ok)
+        self.assertIn("Pasha Page", msg)
+
+        self.assertFalse(emit_webhook_event("", "job_done", {"clips": 3}))
+        self.assertFalse(emit_webhook_event("ftp://invalid", "job_done", {}))
+        with patch("clipforge.studio.webhooks.httpx.post") as mock_post:
+            self.assertTrue(emit_webhook_event("https://example.com/hook", "job_done", {"clips": 3}))
+            import time as _t
+            for _ in range(20):
+                if mock_post.called:
+                    break
+                _t.sleep(0.02)
+            mock_post.assert_called()
+
 
 if __name__ == "__main__":
     unittest.main()
