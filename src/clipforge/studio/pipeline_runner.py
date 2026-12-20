@@ -635,6 +635,11 @@ class JobManager:
                     )
 
                 pop_subtitles = chunk_cues_for_reels(seg_cues, max_words=3, color=tmpl.subtitle_color, max_cues=None, max_chars=18)
+                if mode_clean == "full_caption" and not pop_subtitles:
+                    raise RuntimeError(
+                        "No captions could be generated for this video (YouTube had no VTT subtitles and offline "
+                        "Whisper model failed to load). Please retry — ClipForge now bundles the offline Whisper model."
+                    )
                 self._log(job_id, f"{label_noun} #{idx}: Generated {len(pop_subtitles)} voice-synced captions.")
                 write_srt_file(pop_subtitles, out_srt)
 

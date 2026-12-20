@@ -979,6 +979,23 @@ class TestClipForgeV3Upgrades(unittest.TestCase):
         self.assertNotIn("openai/whisper-free", models)
         self.assertIn("meta-llama/llama-3.3-70b-instruct:free", models)
 
+    def test_resolve_local_whisper_model_avoids_huggingface_429(self):
+        from clipforge.discovery.transcriber import resolve_local_whisper_model
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            direct = root / "faster-whisper-tiny"
+            direct.mkdir(parents=True)
+            (direct / "model.bin").write_bytes(b"weights")
+            (direct / "config.json").write_text("{}", encoding="utf-8")
+            self.assertEqual(resolve_local_whisper_model("tiny", download_root=root), direct)
+
+            hf_snap = root / "hf" / "models--Systran--faster-whisper-tiny" / "snapshots" / "abc123"
+            hf_snap.mkdir(parents=True)
+            (hf_snap / "model.bin").write_bytes(b"weights")
+            (hf_snap / "config.json").write_text("{}", encoding="utf-8")
+            self.assertEqual(resolve_local_whisper_model("tiny", download_root=root / "hf"), hf_snap)
+
 
 if __name__ == "__main__":
     unittest.main()

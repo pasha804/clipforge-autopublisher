@@ -314,6 +314,40 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     return dest
 
 
+def resolve_local_whisper_model(model_size: str = "tiny", download_root: Path | None = None) -> Path | None:
+    """Locate an already-present offline faster-whisper model folder (avoids HuggingFace HTTP 429 completely!)."""
+    import sys
+
+    candidates: list[Path] = []
+    if download_root:
+        candidates.append(Path(download_root) / f"faster-whisper-{model_size}")
+        candidates.append(Path(download_root) / model_size)
+        # Also check HF snapshot layout inside download_root
+        hf_snaps = Path(download_root) / f"models--Systran--faster-whisper-{model_size}" / "snapshots"
+        if hf_snaps.exists():
+            candidates.extend(sorted(hf_snaps.iterdir(), reverse=True))
+
+    # Bundled offline model inside frozen PyInstaller EXE directory
+    if getattr(sys, "frozen", False):
+        exe_dir = Path(sys.executable).resolve().parent
+        candidates.append(exe_dir / "models" / f"faster-whisper-{model_size}")
+        candidates.append(exe_dir / "_internal" / "models" / f"faster-whisper-{model_size}")
+
+    # Repo-local bundled models directory (dev mode)
+    repo_root = Path(__file__).resolve().parents[3]
+    candidates.append(repo_root / "models" / f"faster-whisper-{model_size}")
+
+    # Standard user HuggingFace cache (avoids redundant 75 MB download & 429!)
+    hf_cache = Path.home() / ".cache" / "huggingface" / "hub" / f"models--Systran--faster-whisper-{model_size}" / "snapshots"
+    if hf_cache.exists():
+        candidates.extend(sorted(hf_cache.iterdir(), reverse=True))
+
+    for cand in candidates:
+        if cand.is_dir() and (cand / "model.bin").exists() and (cand / "config.json").exists():
+            return cand
+    return None
+
+
 def transcribe_video_local(
     video_path: Path | str,
     model_size: str = "tiny",
@@ -323,7 +357,7 @@ def transcribe_video_local(
     progress_cb=None,
     total_duration: float = 0.0,
 ) -> list[dict]:
-    """Transcribe video offline via faster-whisper with millisecond word_timestamps, VAD fallback & live %."""
+    """Transcribe video offline via faster-whisper with bundled local model, word_timestamps, VAD fallback & live %."""
     vid = Path(video_path)
     wav_path = vid.with_suffix(".tmp16k.wav")
     try:
@@ -335,11 +369,15 @@ def transcribe_video_local(
         )
         from faster_whisper import WhisperModel
 
-        kwargs = {"device": "cpu", "compute_type": "int8"}
-        if download_root:
-            download_root.mkdir(parents=True, exist_ok=True)
-            kwargs["download_root"] = str(download_root)
-        model = WhisperModel(model_size, **kwargs)
+        local_model_dir = resolve_local_whisper_model(model_size=model_size, download_root=download_root)
+        if local_model_dir is not None:
+            model = WhisperModel(str(local_model_dir), device="cpu", compute_type="int8", local_files_only=True)
+        else:
+            kwargs = {"device": "cpu", "compute_type": "int8"}
+            if download_root:
+                download_root.mkdir(parents=True, exist_ok=True)
+                kwargs["download_root"] = str(download_root)
+            model = WhisperModel(model_size, **kwargs)
         trans_kwargs: dict = {
             "beam_size": 1,
             "word_timestamps": word_timestamps,

@@ -136,6 +136,28 @@ def build():
             print(f"Bundled {exe_name} -> {bin_dir / exe_name}")
 
     shutil.copytree(ROOT / "assets", app_out / "assets", dirs_exist_ok=True)
+
+    # Bundle offline faster-whisper-tiny model (~75 MB) so captions work 100% offline with ZERO HuggingFace 429!
+    model_dst = app_out / "models" / "faster-whisper-tiny"
+    hf_snaps = Path.home() / ".cache" / "huggingface" / "hub" / "models--Systran--faster-whisper-tiny" / "snapshots"
+    model_src = None
+    if (ROOT / "models" / "faster-whisper-tiny" / "model.bin").exists():
+        model_src = ROOT / "models" / "faster-whisper-tiny"
+    elif hf_snaps.exists():
+        for snap in sorted(hf_snaps.iterdir(), reverse=True):
+            if snap.is_dir() and (snap / "model.bin").exists() and (snap / "config.json").exists():
+                model_src = snap
+                break
+    if model_src is not None:
+        model_dst.mkdir(parents=True, exist_ok=True)
+        for fname in ("config.json", "model.bin", "tokenizer.json", "vocabulary.txt"):
+            fpath = model_src / fname
+            if fpath.exists():
+                shutil.copy2(fpath, model_dst / fname)
+        print(f"Bundled offline Whisper-tiny model -> {model_dst}")
+    else:
+        print("⚠ WARNING: Offline faster-whisper-tiny model not found locally; customers will need HuggingFace access.")
+
     # Copy quick installer helper into dist/
     inst_bat = ROOT / "installer" / "Install_ClipForge_Desktop.bat"
     if inst_bat.exists():
