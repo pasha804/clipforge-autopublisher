@@ -93,7 +93,7 @@ def discover_openrouter_free_models(api_key: str = "") -> list[str]:
             pricing = item.get("pricing") or {}
             is_zero = str(pricing.get("prompt", "")) in ("0", "0.0") and str(pricing.get("completion", "")) in ("0", "0.0")
             if mid and (mid.endswith(":free") or is_zero):
-                if not any(bad in mid.lower() for bad in ("vision-only", "image", "audio", "embed")):
+                if not any(bad in mid.lower() for bad in ("vision-only", "image", "audio", "embed", "lyria", "tts", "whisper", "rerank", "moderation")):
                     free_ids.append(mid)
 
         if not free_ids:
@@ -471,7 +471,7 @@ def analyze_transcript_for_clips(
         return _local_fallback_clips(cues, video_title, streamer, game, clip_count, total_duration)
 
     dedup_cues = deduplicate_vtt_cues(cues)
-    transcript_text = compress_transcript_for_llm(dedup_cues)
+    transcript_text = compress_transcript_for_llm(dedup_cues, max_chars=18000)
 
     extra_signals = []
     if chapters:
@@ -494,7 +494,8 @@ STRICT MULTI-ROLE CLIPPING, AUDIENCE PANEL & SEO RULES:
    - "youtube_description": 550–900 characters (2-sentence summary + 3 bullet highlights + question CTA + subscribe CTA + 10+ hashtags).
    - "tiktok_caption": 220–380 characters (punchy Gen-Z hook + relatable line + comment-bait question + #fyp #viral + niche tags).
    - "instagram_caption": 220–380 characters (clean takeaway + "Save / Send to a friend" CTA + hashtags).
-4. Keep "header_main" punchy (3–5 words MAX in English/Roman Urdu).
+4. Keep "header_main" punchy (3–5 words MAX).
+5. STRICT LANGUAGE RULE: If the source video is English, write ALL fields in English. If the source video is Hindi, Urdu, Tamil, Punjabi, Bengali, or Hinglish, write ALL fields ("hook", "header_main", "youtube_title", "youtube_description", "tiktok_caption", "instagram_caption", hashtags) in NATURAL ROMAN URDU using ONLY ASCII Latin letters — NEVER Devanagari, Urdu/Arabic, or Tamil script!
 
 Return STRICT JSON ONLY with this structure:
 {{
@@ -605,7 +606,7 @@ Transcript:
                 if prov == "groq":
                     payload["response_format"] = {"type": "json_object"}
                 try:
-                    resp = httpx.post(endpoint, headers=headers, json=payload, timeout=22.0)
+                    resp = httpx.post(endpoint, headers=headers, json=payload, timeout=32.0)
                     if resp.status_code in (402, 429):
                         if progress_cb:
                             progress_cb(f"Quota hit on {lbl} ({resp.status_code}) — rotating to next key...")

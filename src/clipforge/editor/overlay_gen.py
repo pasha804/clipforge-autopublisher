@@ -340,6 +340,12 @@ def render_clip_overlay_png(
     """Create a next-level, commercial-grade 1080x1920 RGBA studio overlay PNG for all 10 templates."""
     accent = _hex_to_rgb(tmpl.accent_hex)
     secondary = _hex_to_rgb(tmpl.secondary_hex)
+    # CRITICAL ANTI-TOFU GUARD: Pillow display fonts only carry Latin glyphs;
+    # convert ANY Hindi/Urdu/Tamil/Indic script to clean Roman Urdu before drawing!
+    from clipforge.discovery.roman_urdu import ensure_roman_urdu_text
+
+    header_top = ensure_roman_urdu_text(header_top)
+    header_main = ensure_roman_urdu_text(header_main)
     dest = Path(out_png)
     dest.parent.mkdir(parents=True, exist_ok=True)
     if tmpl.layout_mode == "none":

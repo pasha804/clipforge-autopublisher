@@ -5,6 +5,7 @@ from pathlib import Path
 import threading
 import time
 
+from clipforge.discovery.roman_urdu import ensure_roman_urdu_text
 from clipforge.publisher.facebook_reels import publish_facebook_post
 from clipforge.publisher.instagram_reels import publish_instagram_reel
 from clipforge.publisher.session_manager import get_session_dir, is_platform_connected
@@ -112,7 +113,7 @@ class SchedulerWorker:
         remote_sel = settings.get("remote_selectors_url", "")
         run_headless = bool(settings.get("silent_background_uploads", True))
         media_path = Path(post["media_path"])
-        caption = post.get("caption", "")
+        caption = ensure_roman_urdu_text(str(post.get("caption", "")))
 
         post["status"] = "running"
         self.storage.upsert_scheduled_post(post)
@@ -156,8 +157,8 @@ class SchedulerWorker:
                         browser_channel=browser_ch,
                     )
                 elif plat == "youtube":
-                    yt_title = (post.get("youtube_title") or (caption.splitlines()[0] if caption.strip() else "Daily Short #Shorts"))[:95]
-                    yt_desc = post.get("youtube_description") or caption
+                    yt_title = ensure_roman_urdu_text(post.get("youtube_title") or (caption.splitlines()[0] if caption.strip() else "Daily Short #Shorts"))[:95]
+                    yt_desc = ensure_roman_urdu_text(post.get("youtube_description") or caption)
                     ok = publish_youtube_short(
                         media_path,
                         yt_title,
@@ -176,8 +177,10 @@ class SchedulerWorker:
             except Exception as exc:
                 results[plat] = {"status": "failed", "detail": str(exc)}
 
+        failed_plats = [f"{p}: {r.get('detail', 'failed')}" for p, r in results.items() if r.get("status") != "posted"]
         post["results"] = results
-        post["status"] = "posted" if any_ok else "failed"
+        post["status"] = "posted" if (any_ok and not failed_plats) else ("partial" if any_ok else "failed")
+        post["last_error"] = " | ".join(failed_plats) if failed_plats else ""
         post["last_run_at"] = datetime.now().strftime("%Y-%m-%d %H:%M")
         saved = self.storage.upsert_scheduled_post(post)
         if any_ok and settings.get("webhook_url"):

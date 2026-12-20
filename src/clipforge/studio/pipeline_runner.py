@@ -9,7 +9,7 @@ import uuid
 from clipforge.ai.gemini_analyzer import analyze_transcript_for_clips
 from clipforge.ai.key_pool import build_ordered_key_pool
 from clipforge.discovery.parts_splitter import build_sequential_part_plans
-from clipforge.discovery.roman_urdu import has_non_latin_indic_urdu, romanize_cues_if_needed
+from clipforge.discovery.roman_urdu import ensure_roman_urdu_plan, has_non_latin_indic_urdu, romanize_cues_if_needed
 from clipforge.discovery.stream_finder import download_full_source, download_segment, download_subtitles, fetch_stream_metadata
 from clipforge.discovery.subtitle_peaks import parse_vtt_file
 from clipforge.discovery.transcriber import (
@@ -620,6 +620,19 @@ class JobManager:
                     )
                     if saved_sec > 0:
                         self._log(job_id, f"{label_noun} #{idx}: Auto Jump-Cut trimmed {saved_sec:.1f}s of dead pauses.")
+
+                # Guarantee ZERO Hindi/Urdu/Tamil script in headers (prevents □□□ boxes!), titles, descriptions & hashtags!
+                should_romanize = (lang_mode == "roman_urdu") or (
+                    lang_mode == "auto" and bool(settings.get("roman_urdu_captions", True))
+                )
+                if should_romanize:
+                    plan = ensure_roman_urdu_plan(
+                        plan,
+                        api_key=active_key,
+                        provider=ai_provider,
+                        model=ai_model,
+                        language_mode=lang_mode,
+                    )
 
                 pop_subtitles = chunk_cues_for_reels(seg_cues, max_words=3, color=tmpl.subtitle_color, max_cues=None, max_chars=18)
                 self._log(job_id, f"{label_noun} #{idx}: Generated {len(pop_subtitles)} voice-synced captions.")

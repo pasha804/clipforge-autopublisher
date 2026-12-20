@@ -259,10 +259,14 @@ def publish_youtube_short(
                 fallback_index=1,
                 clear_first=True,
             )
-            # Dismiss hashtag autocomplete dropdown so it never covers Studio controls or proof screenshot
+            # Dismiss hashtag autocomplete dropdown SAFELY without pressing Escape!
+            # (Bare Escape inside YouTube Studio closes the entire Upload Dialog into a minimized Draft toast!)
             try:
-                page.keyboard.press("Escape")
-                time.sleep(0.3)
+                page.evaluate("() => { if (document.activeElement && document.activeElement.blur) document.activeElement.blur(); }")
+                dlg_hdr = page.locator("ytcp-uploads-dialog #dialog-title, ytcp-uploads-dialog h1").first
+                if dlg_hdr.is_visible(timeout=1200):
+                    dlg_hdr.click(force=True)
+                time.sleep(0.35)
             except Exception:
                 pass
 
@@ -310,6 +314,16 @@ def publish_youtube_short(
                         time.sleep(1.8)
                 except Exception:
                     pass
+
+            # Fallback: if the upload dialog got minimized into the bottom-right toast, reopen it!
+            try:
+                if page.locator("ytcp-uploads-dialog").count() == 0 or not page.locator("ytcp-uploads-dialog").first.is_visible(timeout=1000):
+                    toast_item = page.locator("ytcp-uploads-still-processing-dialog a, ytcp-multi-progress-monitor .progress-label, :text('Edit draft')").first
+                    if toast_item.is_visible(timeout=1500):
+                        toast_item.click(force=True)
+                        time.sleep(2.0)
+            except Exception:
+                pass
 
             # Fallback: click Visibility stepper tab (#step-badge-3) directly if still not on Visibility step
             try:

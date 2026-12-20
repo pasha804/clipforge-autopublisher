@@ -11,7 +11,11 @@ from clipforge.ai.gemini_analyzer import (
 )
 
 
-_INDIC_OR_URDU_RE = re.compile(r"[\u0900-\u097F\u0600-\u06FF\u0750-\u077F\uFB50-\uFDFF]")
+_INDIC_OR_URDU_RE = re.compile(
+    r"[\u0900-\u097F\u0980-\u09FF\u0A00-\u0A7F\u0A80-\u0AFF\u0B00-\u0B7F"
+    r"\u0B80-\u0BFF\u0C00-\u0C7F\u0C80-\u0CFF\u0D00-\u0D7F\u0D80-\u0DFF"
+    r"\u0600-\u06FF\u0750-\u077F\uFB50-\uFDFF]"
+)
 
 # Deterministic offline Devanagari -> Roman Urdu fallback maps
 _DEV_VOWELS = {
@@ -33,6 +37,16 @@ _DEV_CONS = {
     "ष": "sh", "स": "s", "ह": "h",
     "क़": "q", "ख़": "kh", "ग़": "gh", "ज़": "z", "ड़": "r",
     "ढ़": "rh", "फ़": "f", "य़": "y",
+}
+_TAMIL_MAP = {
+    "அ": "a", "ஆ": "aa", "இ": "i", "ஈ": "ee", "உ": "u", "ஊ": "oo",
+    "எ": "e", "ஏ": "ae", "ஐ": "ai", "ஒ": "o", "ஓ": "oo", "ஔ": "au",
+    "க": "k", "ங": "ng", "ச": "ch", "ஞ": "nj", "ட": "t", "ண": "n",
+    "த": "th", "ந": "n", "ப": "p", "ம": "m", "ய": "y", "ர": "r",
+    "ல": "l", "வ": "v", "ழ": "zh", "ள": "l", "ற": "r", "ன": "n",
+    "ஜ": "j", "ஷ": "sh", "ஸ": "s", "ஹ": "h",
+    "ா": "aa", "ி": "i", "ீ": "ee", "ு": "u", "ூ": "oo", "ெ": "e",
+    "ே": "ae", "ை": "ai", "ொ": "o", "ோ": "oo", "ௌ": "au", "்": "",
 }
 _URDU_MAP = {
     "ا": "a", "آ": "aa", "ب": "b", "پ": "p", "ت": "t", "ٹ": "t", "ث": "s",
@@ -93,10 +107,19 @@ def offline_transliterate_to_roman(text: str) -> str:
             out.append(_DEV_MATRAS[ch])
         elif ch in _URDU_MAP:
             out.append(_URDU_MAP[ch])
+        elif ch in _TAMIL_MAP:
+            out.append(_TAMIL_MAP[ch])
         elif ch == "।":
             out.append(".")
         elif ch == "़":
             pass
+        elif _INDIC_OR_URDU_RE.match(ch):
+            # Fallback using Unicode character name so NO tofu box glyph ever slips through
+            import unicodedata
+            uname = unicodedata.name(ch, "").lower()
+            parts = uname.split()
+            if parts and parts[-1].isalpha() and len(parts[-1]) <= 4 and "sign" not in uname and "virama" not in uname:
+                out.append(parts[-1])
         else:
             out.append(ch)
         i += 1
@@ -281,4 +304,72 @@ def romanize_cues_if_needed(
             out[orig_idx]["text"] = offline_transliterate_to_roman(cand) if has_non_latin_indic_urdu(cand) else cand
         else:
             out[orig_idx]["text"] = offline_transliterate_to_roman(str(out[orig_idx]["text"]))
+    return out
+
+
+def ensure_roman_urdu_text(text: str) -> str:
+    """Guarantee zero Hindi/Urdu/Tamil/Indic glyphs remain (keeps English 100% untouched)."""
+    raw = str(text or "")
+    if not raw or not has_non_latin_indic_urdu(raw):
+        return raw
+    converted = offline_transliterate_to_roman(raw)
+    # Collapse awkward extra spaces introduced around dropped vowel marks
+    return re.sub(r"[ \t]{2,}", " ", converted).strip()
+
+
+def ensure_roman_urdu_plan(
+    plan: dict,
+    api_key: str = "",
+    provider: str = "gemini",
+    model: str = "",
+    language_mode: str = "auto",
+) -> dict:
+    """Convert ALL clip metadata fields (header, hook, title, description, captions, hashtags) to Roman Urdu."""
+    if not plan or language_mode == "english":
+        return plan
+    fields = (
+        "header_top",
+        "header_main",
+        "hook",
+        "reason",
+        "youtube_title",
+        "youtube_description",
+        "tiktok_caption",
+        "instagram_caption",
+        "part_label",
+    )
+    out = dict(plan)
+    dirty_fields = [f for f in fields if has_non_latin_indic_urdu(str(out.get(f, "")))]
+    if not dirty_fields:
+        return out
+
+    # Use AI batch translation first for natural Roman Urdu phrasing when an API key is available
+    ai_mapped: list[str | None] | None = None
+    if (api_key or "").strip():
+        try:
+            ai_mapped = _romanize_lines_via_ai(
+                [str(out.get(f, "")) for f in dirty_fields],
+                api_key=api_key,
+                provider=provider,
+                model=model,
+            )
+        except Exception:
+            ai_mapped = None
+
+    for idx, f in enumerate(dirty_fields):
+        if ai_mapped and idx < len(ai_mapped) and ai_mapped[idx]:
+            val = str(ai_mapped[idx])
+            out[f] = ensure_roman_urdu_text(val) if has_non_latin_indic_urdu(val) else val
+        else:
+            out[f] = ensure_roman_urdu_text(str(out.get(f, "")))
+
+    # Strip any stray non-ASCII script inside #hashtags (replace spaces/symbols cleanly)
+    for f in ("youtube_title", "youtube_description", "tiktok_caption", "instagram_caption"):
+        if f in out and out[f]:
+            out[f] = ensure_roman_urdu_text(str(out[f]))
+    # Ensure header_main stays punchy and strictly ASCII-safe for Pillow display fonts
+    if out.get("header_main"):
+        out["header_main"] = ensure_roman_urdu_text(str(out["header_main"]))[:38]
+    if out.get("header_top"):
+        out["header_top"] = ensure_roman_urdu_text(str(out["header_top"]))[:48]
     return out

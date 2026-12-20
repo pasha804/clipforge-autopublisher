@@ -927,6 +927,58 @@ class TestClipForgeV3Upgrades(unittest.TestCase):
         self.assertGreaterEqual(len(prog), 3)
         self.assertEqual(prog[-1][0], 100.0)
 
+    def test_universal_roman_urdu_strips_hindi_urdu_tamil_from_plan_and_keeps_english(self):
+        from clipforge.discovery.roman_urdu import ensure_roman_urdu_plan, ensure_roman_urdu_text, has_non_latin_indic_urdu
+
+        # English stays 100% untouched
+        self.assertEqual(ensure_roman_urdu_text("Wait for the INSANE ending! #Shorts"), "Wait for the INSANE ending! #Shorts")
+
+        # Hindi + Urdu + Tamil all detected and cleanly transliterated (ZERO tofu boxes!)
+        plan = {
+            "header_top": "लाइव • पासहा",
+            "header_main": "एरोगेंट था तो वो उसकी बात",
+            "hook": "वह नहीं सुनता था और फिर शिनीगामी आ गया",
+            "youtube_title": "एरोगेंट था तो वो उसकी बात #Shorts",
+            "youtube_description": "یہ اردو کہانی ہے #वायरल",
+            "tiktok_caption": "நண்பா இது செம வீடியோ #fyp",
+            "instagram_caption": "Watch till end!",
+        }
+        cleaned = ensure_roman_urdu_plan(plan, api_key="", language_mode="auto")
+        for k, v in cleaned.items():
+            self.assertFalse(has_non_latin_indic_urdu(str(v)), msg=f"Leftover non-Latin script in {k}: {v}")
+        self.assertEqual(cleaned["instagram_caption"], "Watch till end!")
+
+    def test_youtube_uploader_does_not_press_bare_escape_inside_dialog(self):
+        yt_src = (
+            Path(__file__).resolve().parents[1]
+            / "src"
+            / "clipforge"
+            / "publisher"
+            / "youtube_shorts.py"
+        ).read_text(encoding="utf-8")
+        # Regression guard: bare Escape closed ytcp-uploads-dialog into a minimized Draft toast!
+        self.assertNotIn('page.keyboard.press("Escape")', yt_src)
+        self.assertIn("ytcp-uploads-dialog #dialog-title", yt_src)
+        self.assertIn("Edit draft", yt_src)
+
+    def test_openrouter_discovery_excludes_non_text_models(self):
+        from unittest.mock import MagicMock, patch
+        from clipforge.ai.gemini_analyzer import discover_openrouter_free_models
+
+        fake_resp = MagicMock(status_code=200)
+        fake_resp.json.return_value = {
+            "data": [
+                {"id": "google/lyria-4", "pricing": {"prompt": "0", "completion": "0"}},
+                {"id": "openai/whisper-free", "pricing": {"prompt": "0", "completion": "0"}},
+                {"id": "meta-llama/llama-3.3-70b-instruct:free", "pricing": {"prompt": "0", "completion": "0"}},
+            ]
+        }
+        with patch("clipforge.ai.gemini_analyzer.httpx.get", return_value=fake_resp):
+            models = discover_openrouter_free_models("sk-or-test")
+        self.assertNotIn("google/lyria-4", models)
+        self.assertNotIn("openai/whisper-free", models)
+        self.assertIn("meta-llama/llama-3.3-70b-instruct:free", models)
+
 
 if __name__ == "__main__":
     unittest.main()
