@@ -199,11 +199,11 @@ def publish_youtube_short(
 
             time.sleep(2)
             file_input = page.locator("input[type='file'][name='Filedata'], input[type='file']").first
-            file_input.set_input_files(str(vid), timeout=20000)
+            file_input.set_input_files(str(vid), timeout=45000)
 
-            # Explicitly wait up to 35s for the Upload Details wizard (title textbox) to render
+            # Explicitly wait up to 120s for the Upload Details wizard (large 1GB+ full videos need extra time!)
             wizard_ready = False
-            for _ in range(35):
+            for _ in range(120):
                 if yt_401["hit"]:
                     raise RuntimeError(
                         "YouTube Studio rejected upload (HTTP 401: sign-in expired) — click Re-Login in Tab 4 (Social Accounts)."
@@ -213,6 +213,10 @@ def publish_youtube_short(
                     if "processing abandoned" in body_low or "oops, something went wrong" in body_low:
                         raise RuntimeError(
                             "YouTube Studio returned 'Oops, something went wrong' (expired auth session) — click Re-Login in Tab 4."
+                        )
+                    if "too long" in body_low or "longer than 15 minutes" in body_low:
+                        raise RuntimeError(
+                            "Your YouTube channel requires phone verification to upload videos longer than 15 minutes."
                         )
                 except RuntimeError:
                     raise
@@ -228,7 +232,13 @@ def publish_youtube_short(
                 time.sleep(1)
 
             if not wizard_ready:
-                raise RuntimeError("YouTube upload details dialog did not appear after selecting video file.")
+                if screenshot_path:
+                    try:
+                        Path(screenshot_path).parent.mkdir(parents=True, exist_ok=True)
+                        page.screenshot(path=str(Path(screenshot_path).with_name("yt_debug_fail.png")))
+                    except Exception:
+                        pass
+                raise RuntimeError("YouTube upload details dialog did not appear within 120s after selecting video file.")
 
             time.sleep(1.5)
             # YouTube forbids '<' and '>' in titles (which disables Next button!)

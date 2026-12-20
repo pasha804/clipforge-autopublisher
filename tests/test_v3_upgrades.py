@@ -996,6 +996,20 @@ class TestClipForgeV3Upgrades(unittest.TestCase):
             (hf_snap / "config.json").write_text("{}", encoding="utf-8")
             self.assertEqual(resolve_local_whisper_model("tiny", download_root=root / "hf"), hf_snap)
 
+    def test_tiktok_waits_for_editor_hydration_and_guards_10min_limit(self):
+        tt_src = (
+            Path(__file__).resolve().parents[1]
+            / "src"
+            / "clipforge"
+            / "publisher"
+            / "tiktok.py"
+        ).read_text(encoding="utf-8")
+        self.assertIn("range(38)", tt_src)
+        self.assertIn("v_dur > 605.0", tt_src)
+        self.assertIn("tiktok_debug_fail.png", tt_src)
+        # Bare Escape inside DraftEditor can close popups unexpectedly; we blur safely instead
+        self.assertNotIn('page.keyboard.press("Escape")', tt_src)
+
 
 if __name__ == "__main__":
     unittest.main()
