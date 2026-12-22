@@ -1010,6 +1010,45 @@ class TestClipForgeV3Upgrades(unittest.TestCase):
         # Bare Escape inside DraftEditor can close popups unexpectedly; we blur safely instead
         self.assertNotIn('page.keyboard.press("Escape")', tt_src)
 
+    def test_stream_finder_keeps_cookies_for_web_safari_and_distinguishes_age_gate(self):
+        from unittest.mock import patch
+        from clipforge.discovery import stream_finder as sf
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "youtube_state.json").write_text(
+                json.dumps({"cookies": [{"domain": ".youtube.com", "path": "/", "secure": True, "expires": 1900000000, "name": "SID", "value": "tok"}]}),
+                encoding="utf-8",
+            )
+            seen_clients: list[tuple[bool, list[str] | None]] = []
+
+            class _FakeYDL:
+                def __init__(self, opts):
+                    self.opts = opts
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *_a):
+                    return False
+
+            def _action(ydl):
+                pc = ((ydl.opts.get("extractor_args") or {}).get("youtube") or {}).get("player_client")
+                seen_clients.append((bool(ydl.opts.get("cookiefile")), pc))
+                raise RuntimeError("ERROR: [youtube] v4u6ag51rnE: Sign in to confirm your age. This video may be inappropriate for some users.")
+
+            import yt_dlp
+            with patch.object(yt_dlp, "YoutubeDL", _FakeYDL):
+                with self.assertRaises(RuntimeError) as ctx:
+                    sf._run_ytdlp_with_resilience({"skip_download": True}, _action, sessions_dir=root)
+
+            # Must try web_safari+cookies and mweb+cookies BEFORE cookieless fallbacks!
+            self.assertIn((True, ["web_safari"]), seen_clients)
+            self.assertIn((True, ["mweb"]), seen_clients)
+            # Must report age-restricted accurately, NOT false "not a bot"!
+            self.assertIn("age-restricted", str(ctx.exception).lower())
+            self.assertNotIn("not a bot", str(ctx.exception).lower())
+
 
 if __name__ == "__main__":
     unittest.main()

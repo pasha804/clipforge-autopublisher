@@ -52,11 +52,17 @@ def export_youtube_netscape_cookies(sessions_dir: Path | str | None) -> Path | N
     if count == 0:
         return None
     out_txt = root / "youtube_cookies.txt"
+    tmp_txt = root / "youtube_cookies.txt.tmp"
     try:
-        out_txt.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        tmp_txt.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        tmp_txt.replace(out_txt)
         return out_txt
     except Exception:
-        return None
+        try:
+            tmp_txt.unlink(missing_ok=True)
+        except Exception:
+            pass
+        return out_txt if out_txt.exists() else None
 
 
 def _run_ytdlp_with_resilience(
@@ -84,13 +90,46 @@ def _run_ytdlp_with_resilience(
                     opt["extractor_args"] = ea
                 else:
                     opt[k] = v
+        # Auto-enable local JS runtime (Node/Deno) when installed for modern YouTube signature/n-challenge
+        if "js_runtimes" not in opt:
+            js_rt: dict[str, dict] = {}
+            if shutil.which("deno"):
+                js_rt["deno"] = {}
+            if shutil.which("node"):
+                js_rt["node"] = {}
+            if js_rt:
+                opt["js_runtimes"] = js_rt
         if use_cookies and cookie_path and cookie_path.exists():
             opt["cookiefile"] = str(cookie_path)
         return opt
 
-    # Keep attempts crisp & fast (max 3 smart tiers so slow networks never stall silently for 10+ mins!)
+    # Keep cookie-authenticated attempts first (including web_safari/mweb for age-restricted videos!)
     if cookie_path and cookie_path.exists():
         attempts.append(("default+cookies", _clone(use_cookies=True)))
+        attempts.append(
+            (
+                "web_safari+cookies",
+                _clone(
+                    extra={
+                        "extractor_args": {"youtube": {"player_client": ["web_safari"]}},
+                        **({"format": "bv*+ba/best[ext=mp4]/best/18"} if "format" in base_opts else {}),
+                    },
+                    use_cookies=True,
+                ),
+            )
+        )
+        attempts.append(
+            (
+                "mweb+cookies",
+                _clone(
+                    extra={
+                        "extractor_args": {"youtube": {"player_client": ["mweb"]}},
+                        **({"format": "best[ext=mp4]/bv*+ba/best/18"} if "format" in base_opts else {}),
+                    },
+                    use_cookies=True,
+                ),
+            )
+        )
 
     attempts.append(
         (
@@ -134,7 +173,12 @@ def _run_ytdlp_with_resilience(
             continue
 
     combined = " | ".join(errors).lower()
-    if "not a bot" in combined or "sign in to confirm" in combined:
+    if "confirm your age" in combined or "inappropriate for some users" in combined:
+        raise RuntimeError(
+            "This YouTube video is age-restricted (18+). Please make sure your connected YouTube account in Tab 4 "
+            "(Social Accounts) is age-verified, click Reset & Re-Login in Tab 4 to refresh cookies, and retry."
+        ) from last_exc
+    if "not a bot" in combined or "sign in to confirm you" in combined:
         raise RuntimeError(
             "YouTube asked to confirm you're not a bot. Please make sure your YouTube account is connected "
             "in Tab 4 (Social Accounts) — ClipForge will automatically reuse your signed-in YouTube cookies — "
