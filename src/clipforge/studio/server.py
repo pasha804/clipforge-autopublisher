@@ -12,6 +12,7 @@ from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+from clipforge import __version__ as APP_VERSION
 from clipforge.ai.gemini_analyzer import (
     PROVIDER_META,
     discover_provider_models,
@@ -169,7 +170,7 @@ def _sync_windows_startup(enabled: bool) -> bool:
 
 
 def create_app(data_root: Path | str | None = None, start_scheduler: bool = True) -> FastAPI:
-    app = FastAPI(title="ClipForge Studio", version="2.1.0")
+    app = FastAPI(title="ClipForge Studio", version=APP_VERSION)
     storage = StudioStorage(data_root=data_root)
     job_mgr = JobManager(storage=storage)
     scheduler = SchedulerWorker(storage=storage)
@@ -189,7 +190,10 @@ def create_app(data_root: Path | str | None = None, start_scheduler: bool = True
         brand_dir = Path(__file__).resolve().parents[3] / "assets" / "brand"
     if brand_dir.exists():
         app.mount("/brand", StaticFiles(directory=str(brand_dir)), name="brand")
-    ui_file = Path(__file__).resolve().parents[1] / "ui" / "index.html"
+    ui_dir = Path(__file__).resolve().parents[1] / "ui"
+    if ui_dir.exists():
+        app.mount("/ui", StaticFiles(directory=str(ui_dir)), name="ui")
+    ui_file = ui_dir / "index.html"
 
     @app.get("/favicon.ico", include_in_schema=False)
     def favicon():
@@ -206,7 +210,60 @@ def create_app(data_root: Path | str | None = None, start_scheduler: bool = True
 
     @app.get("/api/health")
     def health():
-        return {"status": "ok", "version": "2.1.0", "data_root": str(storage.data_root)}
+        return {"status": "ok", "version": APP_VERSION, "data_root": str(storage.data_root)}
+
+    @app.get("/api/system/diagnostics")
+    def api_system_diagnostics():
+        from clipforge.discovery.transcriber import resolve_local_whisper_model
+
+        settings = storage.load_settings()
+        ffmpeg_ok = bool(shutil.which("ffmpeg"))
+        ffprobe_ok = bool(shutil.which("ffprobe"))
+        ytdlp_ok = bool(shutil.which("yt-dlp"))
+        whisper_dir = resolve_local_whisper_model("tiny", download_root=storage.data_root / "models")
+        vad_ok = False
+        try:
+            import faster_whisper
+            vad_ok = (Path(faster_whisper.__file__).resolve().parent / "assets" / "silero_vad_v6.onnx").exists()
+        except Exception:
+            pass
+        disk_free_gb = 0.0
+        try:
+            du = shutil.disk_usage(str(settings.get("storage_dir") or storage.data_root))
+            disk_free_gb = round(du.free / (1024 ** 3), 2)
+        except Exception:
+            pass
+        sess_root = Path(settings["sessions_dir"])
+        accounts_health = {k: is_platform_connected(sess_root, k) for k in PLATFORMS}
+        pool = build_ordered_key_pool(settings)
+        return {
+            "version": APP_VERSION,
+            "data_root": str(storage.data_root),
+            "storage_dir": settings.get("storage_dir", ""),
+            "disk_free_gb": disk_free_gb,
+            "ffmpeg": ffmpeg_ok,
+            "ffprobe": ffprobe_ok,
+            "yt_dlp": ytdlp_ok,
+            "whisper_offline": whisper_dir is not None,
+            "whisper_model_path": str(whisper_dir) if whisper_dir else "",
+            "vad_onnx": vad_ok,
+            "ai_provider": settings.get("ai_provider", "gemini"),
+            "ai_keys_configured": len(pool),
+            "accounts": accounts_health,
+            "clips_count": len(storage.list_clips()),
+            "queue_count": len(storage.list_scheduled_posts()),
+        }
+
+    @app.get("/api/jobs/history")
+    def api_jobs_history():
+        return {"history": storage.list_job_history(30)}
+
+    @app.post("/api/jobs/{job_id}/cancel")
+    def api_cancel_job(job_id: str):
+        ok = job_mgr.cancel_job(job_id)
+        if not ok:
+            raise HTTPException(status_code=404, detail="Running job not found")
+        return {"cancelled": True, "job_id": job_id}
 
     # --- Commercial Licensing (Hard Gate!) ---
     def _require_valid_license() -> dict:
@@ -606,6 +663,54 @@ def create_app(data_root: Path | str | None = None, start_scheduler: bool = True
         updated = storage.get_clip(clip_id)
         return {"results": res, "clip": updated}
 
+    @app.post("/api/clips/{clip_id}/retry-failed")
+    def api_retry_failed_clip(clip_id: str):
+        _require_valid_license()
+        clip = storage.get_clip(clip_id)
+        if not clip:
+            raise HTTPException(status_code=404, detail="Clip not found")
+        uploads = clip.get("uploads") or {}
+        failed = [p for p, info in uploads.items() if info.get("status") != "uploaded" and p in PLATFORMS]
+        if not failed:
+            return {"results": {}, "clip": clip, "message": "No failed platforms to retry."}
+        res = publish_clip_to_platforms(storage, clip_id, failed)
+        return {"results": res, "retried": failed, "clip": storage.get_clip(clip_id)}
+
+    @app.get("/api/clips/{clip_id}/proofs")
+    def api_list_clip_proofs(clip_id: str):
+        clip = storage.get_clip(clip_id)
+        if not clip:
+            raise HTTPException(status_code=404, detail="Clip not found")
+        vid = Path(clip.get("video_path") or "")
+        if not vid.parent.exists():
+            return {"proofs": []}
+        stem = vid.stem
+        out = []
+        for cand in sorted(vid.parent.glob("*.png")):
+            if cand.stem.startswith(stem) or cand.name in ("yt_debug_fail.png", "tiktok_debug_fail.png"):
+                out.append({"name": cand.name, "url": f"/api/clips/{clip_id}/proof/{cand.name}"})
+        return {"proofs": out}
+
+    @app.get("/api/clips/{clip_id}/proof/{filename}")
+    def api_get_clip_proof(clip_id: str, filename: str):
+        clip = storage.get_clip(clip_id)
+        if not clip:
+            raise HTTPException(status_code=404, detail="Clip not found")
+        safe_name = Path(filename).name
+        if not safe_name.lower().endswith(".png"):
+            raise HTTPException(status_code=400, detail="Only PNG proof files are allowed")
+        vid = Path(clip.get("video_path") or "")
+        target = (vid.parent / safe_name).resolve()
+        if not target.exists() or target.parent != vid.parent.resolve():
+            raise HTTPException(status_code=404, detail="Proof screenshot not found")
+        return FileResponse(str(target), media_type="image/png")
+
+    @app.delete("/api/clips/{clip_id}")
+    def api_delete_clip(clip_id: str):
+        if not storage.delete_clip(clip_id):
+            raise HTTPException(status_code=404, detail="Clip not found")
+        return {"deleted": True, "clip_id": clip_id}
+
     @app.post("/api/clips/{clip_id}/schedule")
     def api_schedule_clip(clip_id: str, payload: ClipSchedulePayload):
         _require_valid_license()
@@ -707,6 +812,15 @@ def create_app(data_root: Path | str | None = None, start_scheduler: bool = True
             raise HTTPException(status_code=404, detail="Scheduled post not found")
         threading.Thread(target=scheduler.publish_post_item, args=(post,), daemon=True).start()
         return {"started": True, "post_id": post_id}
+
+    @app.post("/api/schedule/{post_id}/retry-failed")
+    def api_retry_failed_scheduled_post(post_id: str):
+        _require_valid_license()
+        post = storage.get_scheduled_post(post_id)
+        if not post:
+            raise HTTPException(status_code=404, detail="Scheduled post not found")
+        threading.Thread(target=scheduler.publish_post_item, args=(post, True), daemon=True).start()
+        return {"started": True, "only_failed": True, "post_id": post_id}
 
     @app.delete("/api/schedule/{post_id}")
     def api_delete_scheduled_post(post_id: str):

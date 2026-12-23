@@ -1,12 +1,53 @@
 """Stealth persistent browser session manager (Patchright-first) for YouTube, TikTok, Instagram, and Facebook."""
 
+from contextlib import contextmanager
 from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
 import shutil
+import threading
 import time
 from typing import Callable
+
+
+_PLATFORM_LOCKS_GUARD = threading.Lock()
+_PLATFORM_LOCKS: dict[str, threading.Lock] = {}
+
+
+def _get_platform_lock(platform_key: str) -> threading.Lock:
+    key = str(platform_key or "default").strip().lower()
+    with _PLATFORM_LOCKS_GUARD:
+        lk = _PLATFORM_LOCKS.get(key)
+        if lk is None:
+            lk = threading.Lock()
+            _PLATFORM_LOCKS[key] = lk
+        return lk
+
+
+@contextmanager
+def platform_browser_lock(platform_key: str, timeout: float = 15.0):
+    """Serialize all Chromium launches on the same platform profile so Scheduler/Upload/Login never collide."""
+    lk = _get_platform_lock(platform_key)
+    acquired = lk.acquire(timeout=timeout)
+    if not acquired:
+        raise RuntimeError(
+            f"{platform_key.title()} browser profile is currently busy with another upload or login window. "
+            "Wait a few seconds and retry."
+        )
+    try:
+        yield
+    finally:
+        lk.release()
+
+
+def is_platform_browser_busy(platform_key: str) -> bool:
+    """Non-blocking check whether a platform browser profile lock is currently held."""
+    lk = _get_platform_lock(platform_key)
+    if lk.acquire(blocking=False):
+        lk.release()
+        return False
+    return True
 
 
 def get_sync_playwright():

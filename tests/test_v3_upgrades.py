@@ -511,7 +511,7 @@ class TestClipForgeV3Upgrades(unittest.TestCase):
 
             html = c2.get("/").text
             self.assertIn("scheduleAutoSaveSettings", html)
-            self.assertIn("Save AI Keys Now", html)
+            self.assertIn("Save Keys", html)
 
     def test_seller_keygen_supports_one_day_trial_key_and_expiry(self):
         from datetime import date, timedelta
@@ -1048,6 +1048,136 @@ class TestClipForgeV3Upgrades(unittest.TestCase):
             # Must report age-restricted accurately, NOT false "not a bot"!
             self.assertIn("age-restricted", str(ctx.exception).lower())
             self.assertNotIn("not a bot", str(ctx.exception).lower())
+
+    def test_atomic_json_write_and_legacy_null_migration(self):
+        from clipforge.studio.storage import StudioStorage
+
+        with tempfile.TemporaryDirectory() as tmp:
+            st = StudioStorage(data_root=tmp)
+            # Simulate legacy settings.json with null v3.2 fields
+            st.settings_file.write_text(
+                json.dumps({"ai_provider": "openrouter", "caption_language_mode": None, "posts_per_day": None}),
+                encoding="utf-8",
+            )
+            loaded = st.load_settings()
+            self.assertEqual(loaded["ai_provider"], "openrouter")
+            self.assertEqual(loaded["caption_language_mode"], "auto")
+            self.assertEqual(loaded["posts_per_day"], 2)
+
+            # Atomic job history persistence
+            st.append_job_history({"id": "j1", "status": "completed"})
+            st.append_job_history({"id": "j2", "status": "failed"})
+            hist = st.list_job_history()
+            self.assertEqual([h["id"] for h in hist], ["j2", "j1"])
+            self.assertFalse(list(Path(tmp).glob("*.tmp")))
+
+    def test_platform_browser_lock_serializes_access(self):
+        from clipforge.publisher.session_manager import is_platform_browser_busy, platform_browser_lock
+
+        with platform_browser_lock("youtube", timeout=2.0):
+            self.assertTrue(is_platform_browser_busy("youtube"))
+            self.assertFalse(is_platform_browser_busy("tiktok"))
+            with self.assertRaises(RuntimeError):
+                with platform_browser_lock("youtube", timeout=0.05):
+                    pass
+        self.assertFalse(is_platform_browser_busy("youtube"))
+
+    def test_ai_analyzer_reports_explicit_fallback_reason(self):
+        from unittest.mock import patch
+        from clipforge.ai.gemini_analyzer import analyze_transcript_for_clips
+
+        cues = [{"start_sec": 0.0, "end_sec": 45.0, "text": "Insane clutch moment!"}]
+        with patch("clipforge.ai.gemini_analyzer.discover_openrouter_free_models", return_value=["openrouter/free"]), \
+             patch("clipforge.ai.gemini_analyzer.httpx.post", side_effect=TimeoutError("slow")):
+            res = analyze_transcript_for_clips(
+                cues=cues,
+                video_title="Test",
+                streamer="Pasha",
+                game="GTA 6",
+                clip_count=1,
+                total_duration=90.0,
+                key_pool=[{"provider": "openrouter", "api_key": "sk-or-timeout-test", "label": "OR #1"}],
+            )
+        self.assertEqual(res["engine"], "local-fallback")
+        self.assertIn("TimeoutError", res.get("fallback_reason", ""))
+
+    def test_scheduler_retry_failed_only_skips_already_posted_youtube(self):
+        from unittest.mock import patch
+        from clipforge.studio.scheduler_worker import SchedulerWorker
+        from clipforge.studio.storage import StudioStorage
+
+        with tempfile.TemporaryDirectory() as tmp:
+            st = StudioStorage(data_root=tmp)
+            media = Path(tmp) / "c.mp4"
+            media.write_bytes(b"mp4")
+            post = st.upsert_scheduled_post(
+                {
+                    "id": "sched_partial_1",
+                    "media_path": str(media),
+                    "caption": "Test caption",
+                    "platforms": ["youtube", "tiktok"],
+                    "scheduled_at": "2026-12-20T17:00",
+                    "status": "partial",
+                    "results": {
+                        "youtube": {"status": "posted", "detail": "Posted automatically"},
+                        "tiktok": {"status": "failed", "detail": "Timeout"},
+                    },
+                }
+            )
+            worker = SchedulerWorker(storage=st)
+            with patch("clipforge.studio.scheduler_worker.is_platform_connected", return_value=True), \
+                 patch("clipforge.studio.scheduler_worker.publish_youtube_short") as mock_yt, \
+                 patch("clipforge.studio.scheduler_worker.publish_tiktok", return_value=True) as mock_tt:
+                saved = worker.publish_post_item(post, only_failed=True)
+            mock_yt.assert_not_called()
+            mock_tt.assert_called_once()
+            self.assertEqual(saved["status"], "posted")
+            self.assertEqual(saved["results"]["youtube"]["status"], "posted")
+            self.assertEqual(saved["results"]["tiktok"]["status"], "posted")
+
+    def test_v4_diagnostics_modular_ui_zero_emojis_and_delete_clip(self):
+        import re
+        from clipforge import __version__
+
+        self.assertEqual(__version__, "4.0.0")
+        with tempfile.TemporaryDirectory() as tmp:
+            app = create_app(data_root=tmp, start_scheduler=False)
+            c = TestClient(app)
+
+            # Modular v4.0 assets served cleanly
+            r_html = c.get("/")
+            self.assertEqual(r_html.status_code, 200)
+            self.assertIn("/ui/styles.css", r_html.text)
+            self.assertIn("/ui/icons.js", r_html.text)
+            self.assertIn("/ui/app.js", r_html.text)
+            self.assertEqual(c.get("/ui/styles.css").status_code, 200)
+            self.assertEqual(c.get("/ui/icons.js").status_code, 200)
+            self.assertEqual(c.get("/ui/app.js").status_code, 200)
+
+            # Zero emojis in v4.0 shell HTML!
+            emojis = re.findall(r"[\U0001F300-\U0001FAFF\u2600-\u27BF]", r_html.text)
+            self.assertEqual(emojis, [], f"Unexpected emojis left in v4.0 UI shell: {emojis}")
+
+            # Health & Diagnostics expose v4.0.0
+            self.assertEqual(c.get("/api/health").json()["version"], "4.0.0")
+            diag = c.get("/api/system/diagnostics").json()
+            self.assertEqual(diag["version"], "4.0.0")
+            self.assertIn("disk_free_gb", diag)
+            self.assertIn("whisper_offline", diag)
+            self.assertIn("accounts", diag)
+
+            # Delete clip & proofs endpoint
+            from clipforge.studio.storage import StudioStorage
+            st = StudioStorage(data_root=tmp)
+            vid = Path(tmp) / "clip_01.mp4"
+            vid.write_bytes(b"mp4")
+            (Path(tmp) / "clip_01_tiktok_proof.png").write_bytes(b"PNGDATA")
+            st.upsert_clip({"id": "del_c01", "video_path": str(vid), "thumbnail_path": str(vid)})
+            proofs = c.get("/api/clips/del_c01/proofs").json()["proofs"]
+            self.assertEqual(len(proofs), 1)
+            self.assertEqual(c.get(proofs[0]["url"]).status_code, 200)
+            self.assertEqual(c.delete("/api/clips/del_c01").status_code, 200)
+            self.assertIsNone(st.get_clip("del_c01"))
 
 
 if __name__ == "__main__":

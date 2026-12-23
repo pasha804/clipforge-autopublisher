@@ -12,6 +12,28 @@ import threading
 _LOCK = threading.Lock()
 
 
+def _atomic_write_json(path: Path, payload) -> None:
+    """Write JSON atomically (.tmp -> flush -> fsync -> os.replace) so crashes never corrupt state files."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = path.with_suffix(path.suffix + ".tmp")
+    data = json.dumps(payload, indent=2, ensure_ascii=False)
+    try:
+        with tmp_path.open("w", encoding="utf-8") as fh:
+            fh.write(data)
+            fh.flush()
+            try:
+                os.fsync(fh.fileno())
+            except OSError:
+                pass
+        os.replace(tmp_path, path)
+    except Exception:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+
 def get_app_base_dir() -> Path:
     """Resolve installation root cleanly in both PyInstaller .exe and source mode."""
     if getattr(sys, "frozen", False):
@@ -43,6 +65,7 @@ class StudioStorage:
         self.library_file = self.data_root / "library.json"
         self.license_file = self.data_root / "license.json"
         self.schedule_file = self.data_root / "schedule_queue.json"
+        self.jobs_history_file = self.data_root / "jobs_history.json"
         self.queue_media_dir = self.data_root / "scheduled_media"
 
         if explicit_root:
@@ -108,7 +131,12 @@ class StudioStorage:
             return defaults
         try:
             stored = json.loads(self.settings_file.read_text(encoding="utf-8"))
-            merged = {**defaults, **stored}
+            merged = {**defaults}
+            for k, v in (stored or {}).items():
+                # Guard against legacy null fields overwriting clean schema defaults
+                if v is None and k in defaults and defaults[k] is not None:
+                    continue
+                merged[k] = v
             Path(merged["storage_dir"]).mkdir(parents=True, exist_ok=True)
             Path(merged["sessions_dir"]).mkdir(parents=True, exist_ok=True)
             return merged
@@ -128,7 +156,7 @@ class StudioStorage:
                 Path(updated["storage_dir"]).mkdir(parents=True, exist_ok=True)
             if updated.get("sessions_dir"):
                 Path(updated["sessions_dir"]).mkdir(parents=True, exist_ok=True)
-            self.settings_file.write_text(json.dumps(updated, indent=2), encoding="utf-8")
+            _atomic_write_json(self.settings_file, updated)
             return updated
 
     def load_license(self) -> dict:
@@ -141,7 +169,7 @@ class StudioStorage:
 
     def save_license(self, payload: dict) -> dict:
         with _LOCK:
-            self.license_file.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+            _atomic_write_json(self.license_file, payload)
             return payload
 
     def list_clips(self) -> list[dict]:
@@ -175,7 +203,7 @@ class StudioStorage:
                     break
             if not replaced:
                 items.append(clip_record)
-            self.library_file.write_text(json.dumps(items, indent=2), encoding="utf-8")
+            _atomic_write_json(self.library_file, items)
             return clip_record
 
     def delete_clip(self, clip_id: str) -> bool:
@@ -189,7 +217,7 @@ class StudioStorage:
             kept = [c for c in items if c.get("id") != clip_id]
             if len(kept) == len(items):
                 return False
-            self.library_file.write_text(json.dumps(kept, indent=2), encoding="utf-8")
+            _atomic_write_json(self.library_file, kept)
             return True
 
     def record_upload_result(self, clip_id: str, platform: str, success: bool, detail: str = "") -> dict | None:
@@ -238,7 +266,7 @@ class StudioStorage:
                     break
             if not replaced:
                 items.append(post_record)
-            self.schedule_file.write_text(json.dumps(items, indent=2), encoding="utf-8")
+            _atomic_write_json(self.schedule_file, items)
             return post_record
 
     def delete_scheduled_post(self, post_id: str) -> bool:
@@ -252,5 +280,29 @@ class StudioStorage:
             filtered = [p for p in items if p.get("id") != post_id]
             if len(filtered) == len(items):
                 return False
-            self.schedule_file.write_text(json.dumps(filtered, indent=2), encoding="utf-8")
+            _atomic_write_json(self.schedule_file, filtered)
             return True
+
+    def list_job_history(self, limit: int = 30) -> list[dict]:
+        if not self.jobs_history_file.exists():
+            return []
+        try:
+            items = json.loads(self.jobs_history_file.read_text(encoding="utf-8"))
+            return list(reversed(items))[:limit]
+        except Exception:
+            return []
+
+    def append_job_history(self, job_record: dict, keep: int = 30) -> None:
+        with _LOCK:
+            items: list[dict] = []
+            if self.jobs_history_file.exists():
+                try:
+                    items = json.loads(self.jobs_history_file.read_text(encoding="utf-8"))
+                except Exception:
+                    items = []
+            jid = job_record.get("id")
+            items = [j for j in items if j.get("id") != jid]
+            items.append(dict(job_record))
+            if len(items) > keep:
+                items = items[-keep:]
+            _atomic_write_json(self.jobs_history_file, items)

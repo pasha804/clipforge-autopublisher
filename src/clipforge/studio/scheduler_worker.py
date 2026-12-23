@@ -8,7 +8,7 @@ import time
 from clipforge.discovery.roman_urdu import ensure_roman_urdu_text
 from clipforge.publisher.facebook_reels import publish_facebook_post
 from clipforge.publisher.instagram_reels import publish_instagram_reel
-from clipforge.publisher.session_manager import get_session_dir, is_platform_connected
+from clipforge.publisher.session_manager import get_session_dir, is_platform_connected, platform_browser_lock
 from clipforge.publisher.tiktok import publish_tiktok
 from clipforge.publisher.youtube_shorts import publish_youtube_short
 from clipforge.studio.storage import StudioStorage
@@ -106,7 +106,7 @@ class SchedulerWorker:
                 pass
             self._stop_evt.wait(self.poll_interval)
 
-    def publish_post_item(self, post: dict) -> dict:
+    def publish_post_item(self, post: dict, only_failed: bool = False) -> dict:
         settings = self.storage.load_settings()
         sess_root = Path(settings["sessions_dir"])
         browser_ch = settings.get("browser_channel", "auto")
@@ -118,9 +118,13 @@ class SchedulerWorker:
         post["status"] = "running"
         self.storage.upsert_scheduled_post(post)
 
-        results: dict = {}
-        any_ok = False
+        existing_results: dict = dict(post.get("results") or {}) if only_failed else {}
+        results: dict = dict(existing_results)
+        any_ok = any(r.get("status") == "posted" for r in results.values())
         for plat in post.get("platforms", []):
+            # In retry-failed mode, NEVER re-upload a platform that already posted!
+            if only_failed and results.get(plat, {}).get("status") == "posted":
+                continue
             if not is_platform_connected(sess_root, plat):
                 results[plat] = {"status": "failed", "detail": f"Account not connected ({plat})"}
                 continue
@@ -128,46 +132,47 @@ class SchedulerWorker:
             shot = media_path.with_name(f"{media_path.stem}_{plat}_sched_proof.png")
             try:
                 ok = False
-                if plat == "facebook":
-                    ok = publish_facebook_post(
-                        media_path,
-                        caption,
-                        sess,
-                        screenshot_path=shot,
-                        headless=run_headless,
-                        browser_channel=browser_ch,
-                        remote_selectors_url=remote_sel,
-                    )
-                elif plat == "tiktok":
-                    ok = publish_tiktok(
-                        media_path,
-                        caption,
-                        sess,
-                        screenshot_path=shot,
-                        headless=run_headless,
-                        browser_channel=browser_ch,
-                    )
-                elif plat == "instagram":
-                    ok = publish_instagram_reel(
-                        media_path,
-                        caption,
-                        sess,
-                        screenshot_path=shot,
-                        headless=run_headless,
-                        browser_channel=browser_ch,
-                    )
-                elif plat == "youtube":
-                    yt_title = ensure_roman_urdu_text(post.get("youtube_title") or (caption.splitlines()[0] if caption.strip() else "Daily Short #Shorts"))[:95]
-                    yt_desc = ensure_roman_urdu_text(post.get("youtube_description") or caption)
-                    ok = publish_youtube_short(
-                        media_path,
-                        yt_title,
-                        yt_desc,
-                        sess,
-                        screenshot_path=shot,
-                        headless=run_headless,
-                        browser_channel=browser_ch,
-                    )
+                with platform_browser_lock(plat, timeout=20.0):
+                    if plat == "facebook":
+                        ok = publish_facebook_post(
+                            media_path,
+                            caption,
+                            sess,
+                            screenshot_path=shot,
+                            headless=run_headless,
+                            browser_channel=browser_ch,
+                            remote_selectors_url=remote_sel,
+                        )
+                    elif plat == "tiktok":
+                        ok = publish_tiktok(
+                            media_path,
+                            caption,
+                            sess,
+                            screenshot_path=shot,
+                            headless=run_headless,
+                            browser_channel=browser_ch,
+                        )
+                    elif plat == "instagram":
+                        ok = publish_instagram_reel(
+                            media_path,
+                            caption,
+                            sess,
+                            screenshot_path=shot,
+                            headless=run_headless,
+                            browser_channel=browser_ch,
+                        )
+                    elif plat == "youtube":
+                        yt_title = ensure_roman_urdu_text(post.get("youtube_title") or (caption.splitlines()[0] if caption.strip() else "Daily Short #Shorts"))[:95]
+                        yt_desc = ensure_roman_urdu_text(post.get("youtube_description") or caption)
+                        ok = publish_youtube_short(
+                            media_path,
+                            yt_title,
+                            yt_desc,
+                            sess,
+                            screenshot_path=shot,
+                            headless=run_headless,
+                            browser_channel=browser_ch,
+                        )
                 any_ok = any_ok or bool(ok)
                 results[plat] = {
                     "status": "posted" if ok else "failed",

@@ -2,6 +2,7 @@
 
 import json
 import re
+import time
 import httpx
 
 from clipforge.ai.key_pool import get_key_cooldown_remaining, mark_key_exhausted
@@ -523,7 +524,14 @@ Transcript:
     ready_entries = [e for e in entries if get_key_cooldown_remaining(e["api_key"]) == 0]
     ordered_attempts = ready_entries + [e for e in entries if e not in ready_entries]
 
+    # Strict total wall-clock budget prevents free-tier routers (e.g. OpenRouter) from hanging 3+ minutes!
+    deadline = time.monotonic() + 28.0
+    fail_reasons: list[str] = []
+
     for entry in ordered_attempts:
+        if time.monotonic() >= deadline:
+            fail_reasons.append("total AI budget (28s) exceeded")
+            break
         prov = str(entry.get("provider") or "gemini").strip().lower()
         key = str(entry.get("api_key") or "").strip()
         lbl = str(entry.get("label") or prov.title())
@@ -532,9 +540,12 @@ Transcript:
             continue
 
         if prov == "gemini":
-            candidates = [pinned] if pinned else discover_gemini_models(key)[:3]
+            candidates = [pinned] if pinned else discover_gemini_models(key)[:2]
             quota_hit = False
             for m in candidates:
+                rem = deadline - time.monotonic()
+                if rem <= 1.5:
+                    break
                 if progress_cb:
                     progress_cb(f"AI selecting viral clips via gemini:{m} ({lbl})...")
                 url = f"https://generativelanguage.googleapis.com/v1beta/models/{m}:generateContent?key={key}"
@@ -543,13 +554,15 @@ Transcript:
                     "generationConfig": {"temperature": 0.3, "responseMimeType": "application/json"},
                 }
                 try:
-                    resp = httpx.post(url, json=payload, timeout=22.0)
+                    resp = httpx.post(url, json=payload, timeout=min(14.0, rem))
                     if resp.status_code in (402, 429):
                         if progress_cb:
                             progress_cb(f"Quota hit on {lbl} ({resp.status_code}) — rotating to next key...")
+                        fail_reasons.append(f"{lbl}: HTTP {resp.status_code} quota")
                         quota_hit = True
                         break
                     if resp.status_code != 200:
+                        fail_reasons.append(f"gemini:{m}: HTTP {resp.status_code}")
                         continue
                     data = resp.json()
                     text_out = data["candidates"][0]["content"]["parts"][0]["text"]
@@ -564,9 +577,11 @@ Transcript:
                                 "engine": f"gemini:{m} ({lbl})",
                                 "provider": "gemini",
                                 "key_label": lbl,
+                                "fallback_reason": "",
                                 "clips": formatted,
                             }
                 except Exception as exc:
+                    fail_reasons.append(f"gemini:{m}: {type(exc).__name__}")
                     if progress_cb:
                         progress_cb(f"Model gemini:{m} slow/error ({type(exc).__name__}) — trying next...")
                     continue
@@ -582,9 +597,9 @@ Transcript:
             if pinned:
                 candidates = [pinned]
             elif prov == "openrouter":
-                candidates = discover_openrouter_free_models(key)[:3]
+                candidates = discover_openrouter_free_models(key)[:2]
             else:
-                candidates = discover_groq_models(key)[:3]
+                candidates = discover_groq_models(key)[:2]
 
             headers = {
                 "Authorization": f"Bearer {key}",
@@ -596,6 +611,9 @@ Transcript:
 
             quota_hit = False
             for m in candidates:
+                rem = deadline - time.monotonic()
+                if rem <= 1.5:
+                    break
                 if progress_cb:
                     progress_cb(f"AI selecting viral clips via {prov}:{m} ({lbl})...")
                 payload = {
@@ -606,13 +624,15 @@ Transcript:
                 if prov == "groq":
                     payload["response_format"] = {"type": "json_object"}
                 try:
-                    resp = httpx.post(endpoint, headers=headers, json=payload, timeout=32.0)
+                    resp = httpx.post(endpoint, headers=headers, json=payload, timeout=min(12.0, rem))
                     if resp.status_code in (402, 429):
                         if progress_cb:
                             progress_cb(f"Quota hit on {lbl} ({resp.status_code}) — rotating to next key...")
+                        fail_reasons.append(f"{lbl}: HTTP {resp.status_code} quota")
                         quota_hit = True
                         break
                     if resp.status_code != 200:
+                        fail_reasons.append(f"{prov}:{m}: HTTP {resp.status_code}")
                         continue
                     text_out = resp.json()["choices"][0]["message"]["content"]
                     parsed = _extract_json_payload(text_out)
@@ -626,13 +646,17 @@ Transcript:
                                 "engine": f"{prov}:{m} ({lbl})",
                                 "provider": prov,
                                 "key_label": lbl,
+                                "fallback_reason": "",
                                 "clips": formatted,
                             }
                 except Exception as exc:
+                    fail_reasons.append(f"{prov}:{m}: {type(exc).__name__}")
                     if progress_cb:
                         progress_cb(f"Model {prov}:{m} slow/error ({type(exc).__name__}) — trying next...")
                     continue
             if quota_hit:
                 mark_key_exhausted(key)
 
-    return _local_fallback_clips(cues, video_title, streamer, game, clip_count, total_duration)
+    res = _local_fallback_clips(cues, video_title, streamer, game, clip_count, total_duration)
+    res["fallback_reason"] = "; ".join(fail_reasons[:3]) if fail_reasons else "No active AI response within 28s"
+    return res

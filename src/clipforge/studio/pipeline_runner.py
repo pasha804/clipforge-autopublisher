@@ -26,7 +26,7 @@ from clipforge.publisher.facebook_reels import publish_facebook_post
 from clipforge.publisher.instagram_reels import publish_instagram_reel
 from clipforge.publisher.meta_graph import publish_facebook_page_video_api
 from clipforge.publisher.seo_pack import generate_seo_pack, write_post_pack_markdown
-from clipforge.publisher.session_manager import get_session_dir, is_platform_connected
+from clipforge.publisher.session_manager import get_session_dir, is_platform_connected, platform_browser_lock
 from clipforge.publisher.tiktok import publish_tiktok
 from clipforge.publisher.youtube_shorts import publish_youtube_short
 from clipforge.studio.scheduler_worker import assign_next_daily_slot, slots_for_posts_per_day
@@ -76,53 +76,54 @@ def publish_clip_to_platforms(
         try:
             ok = False
             shot = video_path.with_name(f"{video_path.stem}_{plat}_proof.png")
-            if plat == "youtube":
-                ok = publish_youtube_short(
-                    video_path,
-                    clip["youtube_title"],
-                    clip["youtube_description"],
-                    sess,
-                    screenshot_path=shot,
-                    headless=run_headless,
-                    browser_channel=browser_ch,
-                )
-            elif plat == "tiktok":
-                ok = publish_tiktok(
-                    video_path,
-                    clip["tiktok_caption"],
-                    sess,
-                    screenshot_path=shot,
-                    headless=run_headless,
-                    browser_channel=browser_ch,
-                )
-            elif plat == "instagram":
-                ok = publish_instagram_reel(
+            if plat == "facebook" and use_meta_fb_api:
+                publish_facebook_page_video_api(
                     video_path,
                     clip["instagram_caption"],
-                    sess,
-                    screenshot_path=shot,
-                    headless=run_headless,
-                    browser_channel=browser_ch,
+                    page_id=settings["meta_page_id"],
+                    access_token=settings["meta_access_token"],
                 )
-            elif plat == "facebook":
-                if use_meta_fb_api:
-                    publish_facebook_page_video_api(
-                        video_path,
-                        clip["instagram_caption"],
-                        page_id=settings["meta_page_id"],
-                        access_token=settings["meta_access_token"],
-                    )
-                    ok = True
-                else:
-                    ok = publish_facebook_post(
-                        video_path,
-                        clip["instagram_caption"],
-                        sess,
-                        screenshot_path=shot,
-                        headless=run_headless,
-                        browser_channel=browser_ch,
-                        remote_selectors_url=settings.get("remote_selectors_url", ""),
-                    )
+                ok = True
+            else:
+                with platform_browser_lock(plat, timeout=20.0):
+                    if plat == "youtube":
+                        ok = publish_youtube_short(
+                            video_path,
+                            clip["youtube_title"],
+                            clip["youtube_description"],
+                            sess,
+                            screenshot_path=shot,
+                            headless=run_headless,
+                            browser_channel=browser_ch,
+                        )
+                    elif plat == "tiktok":
+                        ok = publish_tiktok(
+                            video_path,
+                            clip["tiktok_caption"],
+                            sess,
+                            screenshot_path=shot,
+                            headless=run_headless,
+                            browser_channel=browser_ch,
+                        )
+                    elif plat == "instagram":
+                        ok = publish_instagram_reel(
+                            video_path,
+                            clip["instagram_caption"],
+                            sess,
+                            screenshot_path=shot,
+                            headless=run_headless,
+                            browser_channel=browser_ch,
+                        )
+                    elif plat == "facebook":
+                        ok = publish_facebook_post(
+                            video_path,
+                            clip["instagram_caption"],
+                            sess,
+                            screenshot_path=shot,
+                            headless=run_headless,
+                            browser_channel=browser_ch,
+                            remote_selectors_url=settings.get("remote_selectors_url", ""),
+                        )
             storage.record_upload_result(clip_id, plat, bool(ok), "Upload verified" if ok else "Upload incomplete")
             results[plat] = "uploaded" if ok else "failed"
             if ok and settings.get("webhook_url"):
@@ -140,7 +141,33 @@ class JobManager:
         self.storage = storage
         self.jobs: dict[str, dict] = {}
         self.scans: dict[str, dict] = {}
+        self._cancel_flags: dict[str, threading.Event] = {}
         self._lock = threading.Lock()
+
+    def cancel_job(self, job_id: str) -> bool:
+        """Signal a running job to stop cleanly at its next checkpoint."""
+        with self._lock:
+            ev = self._cancel_flags.get(job_id)
+            job = self.jobs.get(job_id)
+            if not job or job.get("status") != "running":
+                return False
+            if ev is not None:
+                ev.set()
+            job["stage"] = "Cancelling…"
+            job["live_status"] = "Cancel requested — stopping safely…"
+            return True
+
+    def is_cancelled(self, job_id: str) -> bool:
+        with self._lock:
+            ev = self._cancel_flags.get(job_id)
+            return bool(ev and ev.is_set())
+
+    def _persist_job(self, job_id: str) -> None:
+        with self._lock:
+            snap = dict(self.jobs.get(job_id) or {})
+        if snap:
+            snap["finished_at"] = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+            self.storage.append_job_history(snap)
 
     def _resolve_active_ai(self, settings: dict) -> tuple[str, str, str, list[dict]]:
         pool = build_ordered_key_pool(settings)
@@ -273,6 +300,7 @@ class JobManager:
         job_id = f"job_{uuid.uuid4().hex[:8]}"
         req_count = 1 if mode == "full_caption" else (part_count if mode == "parts" and part_count >= 2 else (len(selected_plans) if selected_plans else clip_count))
         with self._lock:
+            self._cancel_flags[job_id] = threading.Event()
             self.jobs[job_id] = {
                 "id": job_id,
                 "mode": mode,
@@ -283,6 +311,7 @@ class JobManager:
                 "stage": "Initializing",
                 "progress": 5,
                 "live_status": "Initializing pipeline…",
+                "fallback_reason": "",
                 "logs": [],
                 "created_clips": [],
                 "scheduled_count": 0,
@@ -471,7 +500,10 @@ class JobManager:
                     )
                     plans_to_render = analysis["clips"]
                     engine_used = analysis.get("engine", engine_used)
-                    self._update(job_id, ai_engine_used=engine_used)
+                    fb_reason = str(analysis.get("fallback_reason") or "")
+                    self._update(job_id, ai_engine_used=engine_used, fallback_reason=fb_reason)
+                    if fb_reason:
+                        self._log(job_id, f"AI fallback active ({fb_reason}) — using smart local highlight picker.")
                     self._log(job_id, f"AI planned {len(plans_to_render)} candidates (target: {target_total} clips + {max(0, len(plans_to_render) - target_total)} backups) via [{engine_used}].")
 
             tmpl = get_template(template_id)
@@ -500,6 +532,11 @@ class JobManager:
                 )
 
             for cand_idx, plan in enumerate(plans_to_render, start=1):
+                if self.is_cancelled(job_id):
+                    self._update(job_id, status="cancelled", stage="Cancelled", live_status="Job stopped by user.")
+                    self._log(job_id, "Job cancelled cleanly by user.")
+                    self._persist_job(job_id)
+                    return
                 if len(created_ids) >= target_total:
                     break
                 idx = len(created_ids) + 1
@@ -750,15 +787,17 @@ class JobManager:
                 self._update(job_id, stage="Finishing Silent Background Upload of #1", progress=96)
                 first_upload_thread.join(timeout=210)
 
-            self._update(job_id, status="completed", stage="Completed", progress=100)
+            self._update(job_id, status="completed", stage="Completed", progress=100, live_status="Complete")
             summary_msg = (
                 f"Done! Requested: {target_total} | Created: {len(created_ids)} | "
                 f"Scheduled: {scheduled_count} | Engine: {engine_used}"
                 + (f" | Backfill retries: {skipped_failures}" if skipped_failures else "")
             )
             self._log(job_id, summary_msg)
+            self._persist_job(job_id)
             if settings.get("webhook_url"):
                 emit_webhook_event(settings["webhook_url"], "job_completed", {"job_id": job_id, "created": len(created_ids), "scheduled": scheduled_count})
         except Exception as exc:
             self._log(job_id, f"Pipeline error: {exc}")
-            self._update(job_id, status="failed", stage="Failed", error=str(exc))
+            self._update(job_id, status="failed", stage="Failed", error=str(exc), live_status=str(exc)[:180])
+            self._persist_job(job_id)
