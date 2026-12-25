@@ -26,7 +26,7 @@ def _get_platform_lock(platform_key: str) -> threading.Lock:
 
 
 @contextmanager
-def platform_browser_lock(platform_key: str, timeout: float = 15.0):
+def platform_browser_lock(platform_key: str, timeout: float = 120.0):
     """Serialize all Chromium launches on the same platform profile so Scheduler/Upload/Login never collide."""
     lk = _get_platform_lock(platform_key)
     acquired = lk.acquire(timeout=timeout)
@@ -323,28 +323,52 @@ def launch_persistent_browser(
     else:
         channels_to_try = [None]
 
-    last_err: Exception | None = None
-    for ch in channels_to_try:
-        try:
-            call_kwargs = dict(kwargs)
-            if ch:
-                call_kwargs["channel"] = ch
-            return playwright_instance.chromium.launch_persistent_context(**call_kwargs)
-        except Exception as exc:
-            last_err = exc
-            if "chromium_sandbox" in kwargs:
+    def _clear_stale_singleton_lock() -> None:
+        for fname in ("SingletonLock", "SingletonCookie", "SingletonSocket"):
+            fp = Path(user_data_dir) / fname
+            if fp.exists() or fp.is_symlink():
                 try:
-                    fallback_kwargs = dict(kwargs)
-                    fallback_kwargs.pop("chromium_sandbox", None)
-                    fallback_kwargs["ignore_default_args"] = ["--enable-automation"]
-                    if ch:
-                        fallback_kwargs["channel"] = ch
-                    return playwright_instance.chromium.launch_persistent_context(**fallback_kwargs)
-                except Exception as exc2:
-                    last_err = exc2
-            continue
+                    fp.unlink()
+                except Exception:
+                    pass
+
+    last_err: Exception | None = None
+    last_system_err: Exception | None = None
+    for ch in channels_to_try:
+        max_tries = 2 if ch in ("chrome", "msedge") else 1
+        for attempt in range(max_tries):
+            try:
+                call_kwargs = dict(kwargs)
+                if ch:
+                    call_kwargs["channel"] = ch
+                return playwright_instance.chromium.launch_persistent_context(**call_kwargs)
+            except Exception as exc:
+                msg_low = str(exc).lower()
+                is_missing_bundled = (ch is None) and ("executable doesn't exist" in msg_low or "patchright install" in msg_low)
+                if not is_missing_bundled:
+                    last_err = exc
+                    if ch in ("chrome", "msedge"):
+                        last_system_err = exc
+                if any(k in msg_low for k in ("existing browser session", "profile", "singleton", "user data directory")) and attempt == 0:
+                    _clear_stale_singleton_lock()
+                    time.sleep(1.5)
+                    continue
+                if "chromium_sandbox" in kwargs and not is_missing_bundled:
+                    try:
+                        fallback_kwargs = dict(kwargs)
+                        fallback_kwargs.pop("chromium_sandbox", None)
+                        fallback_kwargs["ignore_default_args"] = ["--enable-automation"]
+                        if ch:
+                            fallback_kwargs["channel"] = ch
+                        return playwright_instance.chromium.launch_persistent_context(**fallback_kwargs)
+                    except Exception as exc2:
+                        last_err = exc2
+                        if ch in ("chrome", "msedge"):
+                            last_system_err = exc2
+                break
+    final_err = last_system_err or last_err or RuntimeError("Browser launch failed")
     raise RuntimeError(
-        f"Unable to launch Chrome/Edge browser context ({last_err}). "
+        f"Unable to launch Chrome/Edge browser context ({final_err}). "
         "Please make sure Google Chrome or Microsoft Edge is installed and not locking the profile."
     )
 

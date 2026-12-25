@@ -1139,7 +1139,7 @@ class TestClipForgeV3Upgrades(unittest.TestCase):
         import re
         from clipforge import __version__
 
-        self.assertEqual(__version__, "4.0.0")
+        self.assertEqual(__version__, "4.1.0")
         with tempfile.TemporaryDirectory() as tmp:
             app = create_app(data_root=tmp, start_scheduler=False)
             c = TestClient(app)
@@ -1158,10 +1158,10 @@ class TestClipForgeV3Upgrades(unittest.TestCase):
             emojis = re.findall(r"[\U0001F300-\U0001FAFF\u2600-\u27BF]", r_html.text)
             self.assertEqual(emojis, [], f"Unexpected emojis left in v4.0 UI shell: {emojis}")
 
-            # Health & Diagnostics expose v4.0.0
-            self.assertEqual(c.get("/api/health").json()["version"], "4.0.0")
+            # Health & Diagnostics expose __version__ dynamically
+            self.assertEqual(c.get("/api/health").json()["version"], __version__)
             diag = c.get("/api/system/diagnostics").json()
-            self.assertEqual(diag["version"], "4.0.0")
+            self.assertEqual(diag["version"], __version__)
             self.assertIn("disk_free_gb", diag)
             self.assertIn("whisper_offline", diag)
             self.assertIn("accounts", diag)

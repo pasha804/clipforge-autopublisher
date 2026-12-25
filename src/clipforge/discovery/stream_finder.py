@@ -263,42 +263,137 @@ def fetch_stream_metadata(url: str, max_comments: int = 40, sessions_dir: Path |
         "title": data.get("title"),
         "channel": data.get("channel") or data.get("uploader"),
         "duration": data.get("duration"),
+        "language": str(data.get("language") or "").lower(),
+        "manual_sub_langs": list((data.get("subtitles") or {}).keys()),
+        "auto_sub_langs": list((data.get("automatic_captions") or {}).keys()),
         "chapters": data.get("chapters") or [],
         "heatmap": data.get("heatmap") or [],
         "timestamp_comments": timestamp_hints[:20],
     }
 
 
+def _vtt_lang_code(path: Path) -> str:
+    """Extract language code from subs.<lang>.vtt (e.g. 'hi', 'ur', 'en', 'hi-orig')."""
+    parts = path.name.lower().split(".")
+    if len(parts) >= 3 and parts[-1] == "vtt":
+        return parts[-2]
+    return ""
+
+
+def _prioritize_vtt_files(
+    vtt_files: list[Path],
+    preferred_lang: str = "",
+    language_mode: str = "auto",
+) -> list[Path]:
+    """Sort downloaded VTT files so native Hindi/Urdu subs beat English (never alphabetical!)."""
+    pref = (preferred_lang or "").strip().lower().split("-")[0]
+    mode = (language_mode or "auto").strip().lower()
+
+    def _score(p: Path) -> tuple[int, str]:
+        code = _vtt_lang_code(p)
+        base = code.split("-")[0]
+        if mode == "english":
+            if code == "en-orig":
+                return (0, code)
+            if base == "en":
+                return (1, code)
+            return (5, code)
+        # Auto / Roman Urdu: ALWAYS prefer native source language (hi/ur/etc.) over translated English!
+        if pref and base == pref and code.endswith("-orig"):
+            return (0, code)
+        if pref and base == pref:
+            return (1, code)
+        if mode == "roman_urdu":
+            if base == "hi":
+                return (2, code)
+            if base == "ur":
+                return (3, code)
+        else:
+            if base == "ur":
+                return (2, code)
+            if base == "hi":
+                return (3, code)
+        if code == "en-orig":
+            return (4, code)
+        if base == "en":
+            return (5, code)
+        return (6, code)
+
+    return sorted(vtt_files, key=_score)
+
+
 def download_subtitles(
     url: str,
     out_dir: Path | str,
-    sub_langs: str = "en,hi,ur,hi-orig",
+    sub_langs: str = "hi,ur,en,hi-orig,ur-orig,en-orig",
     sessions_dir: Path | str | None = None,
+    preferred_lang: str = "",
+    language_mode: str = "auto",
+    manual_sub_langs: list[str] | None = None,
 ) -> list[Path]:
-    """Download auto-generated VTT subtitles cleanly, returning [] gracefully on HTTP 429 or missing subs."""
+    """Download native human/auto VTT subtitles cleanly, preferring Hindi/Urdu over translated English."""
     dest = Path(out_dir)
     dest.mkdir(parents=True, exist_ok=True)
-    langs = [s.strip() for s in sub_langs.split(",") if s.strip()]
     out_tmpl = str(dest / "subs.%(ext)s")
 
-    ydl_opts = {
-        "quiet": True,
-        "no_warnings": True,
-        "skip_download": True,
-        "writesubtitles": True,
-        "writeautomaticsub": True,
-        "subtitleslangs": langs[:2],  # Request top 2 langs to avoid YouTube 429 subtitle rate limits
-        "subtitlesformat": "vtt",
-        "ignoreerrors": True,
-        "noplaylist": True,
-        "outtmpl": out_tmpl,
-    }
-    try:
-        _run_ytdlp_with_resilience(ydl_opts, lambda ydl: ydl.extract_info(url, download=True), sessions_dir=sessions_dir)
-    except Exception:
-        # Gracefully fall back to offline Whisper per-clip transcription when YouTube rate-limits VTTs
-        pass
-    return sorted(dest.glob("subs*.vtt"))
+    pref = (preferred_lang or "").strip().lower().split("-")[0]
+    mode = (language_mode or "auto").strip().lower()
+    raw_langs = [s.strip().lower() for s in sub_langs.split(",") if s.strip()]
+
+    ordered: list[str] = []
+    if mode == "english":
+        ordered.extend(["en-orig", "en"])
+    else:
+        if pref:
+            ordered.extend([pref, f"{pref}-orig"])
+        ordered.extend(["hi", "ur", "hi-orig", "ur-orig", "en-orig", "en"])
+    for r in raw_langs:
+        if r not in ordered:
+            ordered.append(r)
+
+    # Deduplicate while preserving priority order
+    lang_order: list[str] = []
+    seen: set[str] = set()
+    for l in ordered:
+        if l not in seen:
+            seen.add(l)
+            lang_order.append(l)
+
+    manual_set = {str(x).lower() for x in (manual_sub_langs or [])}
+
+    def _try_fetch(lang: str, manual_only: bool) -> list[Path]:
+        ydl_opts = {
+            "quiet": True,
+            "no_warnings": True,
+            "skip_download": True,
+            "writesubtitles": True,
+            "writeautomaticsub": not manual_only,
+            "subtitleslangs": [lang],
+            "subtitlesformat": "vtt",
+            "ignoreerrors": True,
+            "noplaylist": True,
+            "outtmpl": out_tmpl,
+        }
+        try:
+            _run_ytdlp_with_resilience(ydl_opts, lambda ydl: ydl.extract_info(url, download=True), sessions_dir=sessions_dir)
+        except Exception:
+            pass
+        return _prioritize_vtt_files(list(dest.glob("subs*.vtt")), preferred_lang=pref, language_mode=mode)
+
+    # Priority 1: Human/manual subtitle in highest-priority language (ZERO rate-limit, sharpest Hinglish/Urdu!)
+    manual_candidates = [l for l in lang_order if (not manual_set or l in manual_set)] if manual_set else lang_order[:3]
+    for lang in manual_candidates[:3]:
+        found = _try_fetch(lang, manual_only=True)
+        if found:
+            return found
+
+    # Priority 2: Auto-generated captions (fetch top native language first, stop on first success to avoid HTTP 429)
+    for lang in lang_order[:4]:
+        found = _try_fetch(lang, manual_only=False)
+        if found:
+            return found
+
+    return _prioritize_vtt_files(list(dest.glob("subs*.vtt")), preferred_lang=pref, language_mode=mode)
 
 
 def _make_ytdlp_progress_hook(
@@ -594,7 +689,7 @@ def download_segment(
         "retries": 2,
         "fragment_retries": 2,
         "socket_timeout": 15,
-        "progress_hooks": [_yt_hook],
+        "progress_hooks": [yt_hook],
         "outtmpl": full_tmpl,
         "overwrites": True,
     }

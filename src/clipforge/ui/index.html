@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>ClipForge Studio v4.0 — AI Video &amp; Auto-Publish Suite</title>
+<title>ClipForge Studio v4.1 — AI Video &amp; Auto-Publish Suite</title>
 <link rel="icon" type="image/png" href="/brand/clipforge_icon.png">
 <link rel="shortcut icon" href="/favicon.ico">
 <link rel="stylesheet" href="/ui/styles.css">
@@ -14,7 +14,7 @@
 <div id="cf-intro" onclick="dismissIntro()" title="Click to skip">
   <div class="intro-mark"><img src="/brand/clipforge_icon.png" alt="ClipForge"></div>
   <div class="intro-word">ClipForge</div>
-  <div class="intro-ver">STUDIO · v4.0.0</div>
+  <div class="intro-ver">STUDIO · v4.1.0</div>
   <div class="intro-track"><div></div></div>
 </div>
 
@@ -25,7 +25,7 @@
       <div style="display:flex; align-items:center; gap:10px;">
         <img src="/brand/clipforge_icon.png" alt="CF" class="brand-img">
         <div>
-          <div class="brand-ver" style="color:var(--accent);">COMMERCIAL SETUP · v4.0</div>
+          <div class="brand-ver" style="color:var(--accent);">COMMERCIAL SETUP · v4.1</div>
           <div style="font-size:16px; font-weight:700;">Configure ClipForge Studio</div>
         </div>
       </div>
@@ -101,9 +101,10 @@
         <label class="check-row"><input type="checkbox" class="csm-plat" value="facebook"> Facebook</label>
       </div>
     </div>
+    <div id="csm-existing" class="alert-banner warn hidden" style="margin-bottom:10px;"></div>
     <div class="field">
       <label class="fl">Schedule Time</label>
-      <select id="csm-mode" onchange="document.getElementById('csm-dt').disabled=(this.value!=='custom')">
+      <select id="csm-mode" onchange="toggleModalCustomDate('csm-mode','csm-dt')">
         <option value="daily_slot">Next Available Daily Slot</option>
         <option value="custom">Pick Exact Date &amp; Time</option>
       </select>
@@ -113,6 +114,35 @@
     <div style="display:flex; justify-content:flex-end; gap:8px; margin-top:14px;">
       <button class="btn btn-secondary" onclick="closeClipSchedModal()">Cancel</button>
       <button class="btn btn-primary" onclick="confirmClipSchedule()">Confirm Schedule</button>
+    </div>
+  </div>
+</div>
+
+<!-- Reschedule Queue Item Modal -->
+<div id="resched-modal" class="modal-bg" onclick="if(event.target===this) closeReschedModal()">
+  <div class="modal" style="max-width:440px;">
+    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
+      <div style="font-size:15px; font-weight:700;">Reschedule Post</div>
+      <button class="btn btn-ghost btn-sm" onclick="closeReschedModal()"><i data-icon="x" data-cls="ico-sm"></i></button>
+    </div>
+    <div id="rsm-media" class="muted mono" style="font-size:11.5px; margin-bottom:10px;"></div>
+    <div class="field">
+      <label class="fl">New Date &amp; Time</label>
+      <input type="datetime-local" id="rsm-dt">
+    </div>
+    <div class="field">
+      <label class="fl">Target Platforms</label>
+      <div style="display:flex; flex-wrap:wrap; gap:12px;">
+        <label class="check-row"><input type="checkbox" class="rsm-plat" value="youtube"> YouTube</label>
+        <label class="check-row"><input type="checkbox" class="rsm-plat" value="tiktok"> TikTok</label>
+        <label class="check-row"><input type="checkbox" class="rsm-plat" value="instagram"> Instagram</label>
+        <label class="check-row"><input type="checkbox" class="rsm-plat" value="facebook"> Facebook</label>
+      </div>
+    </div>
+    <div id="rsm-msg" class="inline-msg"></div>
+    <div style="display:flex; justify-content:flex-end; gap:8px; margin-top:14px;">
+      <button class="btn btn-secondary" onclick="closeReschedModal()">Cancel</button>
+      <button class="btn btn-primary" onclick="confirmReschedule()">Save New Time</button>
     </div>
   </div>
 </div>
@@ -154,7 +184,7 @@
     <div class="drawer-foot">
       <div style="display:flex; gap:6px;">
         <button class="btn btn-danger btn-sm" onclick="deleteCurrentClip()"><i data-icon="trash" data-cls="ico-sm"></i> Delete</button>
-        <button class="btn btn-secondary btn-sm" onclick="openClipSchedModal(currentInspectorId)"><i data-icon="clock" data-cls="ico-sm"></i> Schedule</button>
+        <button class="btn btn-secondary btn-sm" onclick="openClipSchedModal(state.inspectorId)"><i data-icon="clock" data-cls="ico-sm"></i> Schedule</button>
       </div>
       <div style="display:flex; gap:6px;">
         <button id="ins-save-btn" class="btn btn-secondary btn-sm" onclick="saveInspectorDraft(false)"><i data-icon="save" data-cls="ico-sm"></i> Save Draft</button>
@@ -171,7 +201,7 @@
       <img class="brand-img" src="/brand/clipforge_icon.png" alt="ClipForge">
       <div>
         <div class="brand-name">ClipForge</div>
-        <div id="brand-ver" class="brand-ver">Studio v4.0.0</div>
+        <div id="brand-ver" class="brand-ver">Studio v4.1.0</div>
       </div>
     </div>
     <div id="sidebar-lic-pill" class="lic-chip trial" onclick="switchTab('settings')">
@@ -300,10 +330,11 @@
               <div>
                 <label class="fl">Caption Language</label>
                 <select id="inp-lang-mode">
-                  <option value="auto" selected>Auto (EN-&gt;EN · UR/HI-&gt;Roman)</option>
+                  <option value="auto" selected>Auto (HI/UR-&gt;Roman Urdu · EN-&gt;EN)</option>
                   <option value="roman_urdu">Force Roman Urdu</option>
                   <option value="english">Force English</option>
                 </select>
+                <div class="muted" style="font-size:10.5px; margin-top:4px;">Native Hindi/Urdu captions are prioritized automatically &amp; converted to clean Roman Urdu.</div>
               </div>
               <div id="box-drip-rate">
                 <label class="fl">Drip Schedule Rate</label>
@@ -414,13 +445,15 @@
 
     <!-- TAB 2: LIBRARY -->
     <section id="tab-dashboard" class="tab-pane">
+      <div id="lib-kpis" class="kpi-strip"></div>
       <div class="toolbar">
         <div class="seg seg-compact">
-          <button class="seg-btn active" onclick="setClipFilter('all', this)">All</button>
-          <button class="seg-btn" onclick="setClipFilter('drafts', this)">Drafts</button>
-          <button class="seg-btn" onclick="setClipFilter('parts', this)">Parts</button>
-          <button class="seg-btn" onclick="setClipFilter('failed', this)">Failed</button>
-          <button class="seg-btn" onclick="setClipFilter('uploaded', this)">Uploaded</button>
+          <button class="seg-btn active" data-cfilter="all" onclick="setClipFilter('all', this)">All</button>
+          <button class="seg-btn" data-cfilter="drafts" onclick="setClipFilter('drafts', this)">Drafts</button>
+          <button class="seg-btn" data-cfilter="scheduled" onclick="setClipFilter('scheduled', this)">Scheduled</button>
+          <button class="seg-btn" data-cfilter="parts" onclick="setClipFilter('parts', this)">Parts</button>
+          <button class="seg-btn" data-cfilter="failed" onclick="setClipFilter('failed', this)">Failed</button>
+          <button class="seg-btn" data-cfilter="uploaded" onclick="setClipFilter('uploaded', this)">Uploaded</button>
         </div>
         <span id="dash-storage-hint" class="muted mono" style="font-size:11px;"></span>
       </div>
@@ -429,6 +462,8 @@
 
     <!-- TAB 3: QUEUE -->
     <section id="tab-scheduler" class="tab-pane">
+      <div id="sched-health-bar" class="sched-health"></div>
+      <div id="sched-kpis" class="kpi-strip"></div>
       <div class="card">
         <div class="card-hd"><span class="card-title"><i data-icon="clock" data-cls="ico-sm"></i> Add Ready Post to Queue</span></div>
         <div class="grid-2">

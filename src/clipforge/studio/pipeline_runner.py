@@ -45,13 +45,40 @@ def _seconds_to_hms(sec: float) -> str:
     return f"{h:02d}:{m:02d}:{s:02d}"
 
 
+def _sync_library_upload_to_queue(storage: StudioStorage, clip_id: str, plat: str, ok: bool, detail: str) -> None:
+    """Keep matching schedule_queue.json items 100% synced whenever a clip is published from Library."""
+    ts = datetime.now().strftime("%Y-%m-%d %H:%M")
+    for post in storage.list_scheduled_posts():
+        if post.get("clip_id") != clip_id:
+            continue
+        plats = post.get("platforms") or []
+        if plat not in plats:
+            continue
+        res = dict(post.get("results") or {})
+        res[plat] = {"status": "posted" if ok else "failed", "detail": detail, "timestamp": ts}
+        post["results"] = res
+        posted_cnt = sum(1 for p in plats if res.get(p, {}).get("status") == "posted")
+        failed_msgs = [f"{p}: {res[p].get('detail', 'failed')}" for p in plats if res.get(p, {}).get("status") == "failed"]
+        if posted_cnt == len(plats):
+            post["status"] = "posted"
+            post["last_error"] = ""
+        elif posted_cnt > 0:
+            post["status"] = "partial"
+            post["last_error"] = " | ".join(failed_msgs)
+        elif failed_msgs:
+            post["status"] = "failed"
+            post["last_error"] = " | ".join(failed_msgs)
+        post["last_run_at"] = ts
+        storage.upsert_scheduled_post(post)
+
+
 def publish_clip_to_platforms(
     storage: StudioStorage,
     clip_id: str,
     platforms: list[str],
     headless: bool | None = None,
 ) -> dict:
-    """Publish a rendered clip silently in the background across connected platforms and persist status."""
+    """Publish a rendered clip silently in the background across connected platforms and sync Queue+Library."""
     clip = storage.get_clip(clip_id)
     if not clip:
         raise KeyError(f"Clip not found: {clip_id}")
@@ -69,7 +96,9 @@ def publish_clip_to_platforms(
             and bool(str(settings.get("meta_access_token", "")).strip())
         )
         if not use_meta_fb_api and not is_platform_connected(sessions_dir, plat):
-            storage.record_upload_result(clip_id, plat, False, f"Account not connected ({plat})")
+            err_msg = f"Account not connected ({plat})"
+            storage.record_upload_result(clip_id, plat, False, err_msg)
+            _sync_library_upload_to_queue(storage, clip_id, plat, False, err_msg)
             results[plat] = "not_connected"
             continue
         sess = get_session_dir(sessions_dir, plat)
@@ -85,7 +114,7 @@ def publish_clip_to_platforms(
                 )
                 ok = True
             else:
-                with platform_browser_lock(plat, timeout=20.0):
+                with platform_browser_lock(plat, timeout=120.0):
                     if plat == "youtube":
                         ok = publish_youtube_short(
                             video_path,
@@ -124,12 +153,16 @@ def publish_clip_to_platforms(
                             browser_channel=browser_ch,
                             remote_selectors_url=settings.get("remote_selectors_url", ""),
                         )
-            storage.record_upload_result(clip_id, plat, bool(ok), "Upload verified" if ok else "Upload incomplete")
+            detail_msg = "Upload verified" if ok else "Upload incomplete"
+            storage.record_upload_result(clip_id, plat, bool(ok), detail_msg)
+            _sync_library_upload_to_queue(storage, clip_id, plat, bool(ok), detail_msg)
             results[plat] = "uploaded" if ok else "failed"
             if ok and settings.get("webhook_url"):
                 emit_webhook_event(settings["webhook_url"], "clip_uploaded", {"clip_id": clip_id, "platform": plat, "title": clip.get("title", "")})
         except Exception as exc:
-            storage.record_upload_result(clip_id, plat, False, str(exc)[:260])
+            err_txt = str(exc)[:260]
+            storage.record_upload_result(clip_id, plat, False, err_txt)
+            _sync_library_upload_to_queue(storage, clip_id, plat, False, err_txt)
             results[plat] = f"error: {exc}"
     return results
 
@@ -395,12 +428,14 @@ class JobManager:
             chapters: list[dict] = []
             heatmap: list[dict] = []
             video_title = Path(source_url).stem if is_local else "Livestream Highlight"
+            video_lang = ""
             duration = 120.0
 
             cached_scan = self.scans.get(scan_id) if scan_id else None
             if selected_plans and cached_scan and mode_clean == "clips":
                 cues = cached_scan.get("cues", [])
                 video_title = cached_scan.get("video_title", video_title)
+                video_lang = cached_scan.get("video_lang", "")
                 duration = cached_scan.get("duration", duration)
                 engine_used = cached_scan.get("engine", engine_used)
                 self._log(job_id, f"Using user-approved selection: {len(selected_plans)} viral clips from '{video_title}' [{engine_used}].")
@@ -415,7 +450,7 @@ class JobManager:
                     first_time_note = "" if (models_dir.exists() and any(models_dir.iterdir())) else " (first-time offline Whisper download ~75 MB)"
                     self._log(job_id, f"Local video probed ({info['width']}x{info['height']}, {duration:.1f}s). Transcribing locally{first_time_note}...")
                     try:
-                        cues = transcribe_video_local(source_url, model_size="tiny", download_root=models_dir, language_mode=lang_mode)
+                        cues = transcribe_video_local(source_url, model_size="auto", download_root=models_dir, language_mode=lang_mode)
                         self._log(job_id, f"Transcribed {len(cues)} synced cues.")
                     except Exception as w_exc:
                         self._log(job_id, f"⚠ Whisper warning: {w_exc}")
@@ -424,16 +459,25 @@ class JobManager:
                     sess_dir = settings.get("sessions_dir")
                     meta = fetch_stream_metadata(source_url, max_comments=60, sessions_dir=sess_dir)
                     video_title = meta.get("title") or video_title
+                    video_lang = str(meta.get("language") or "").lower()
                     duration = float(meta.get("duration") or 600.0)
                     chapters = meta.get("chapters") or []
                     heatmap = meta.get("heatmap") or []
                     if streamer == "Creator" and meta.get("channel"):
                         streamer = str(meta["channel"])
-                    self._log(job_id, f"VOD loaded: {video_title} ({duration/60:.1f} mins). Fetching subtitles...")
-                    vtts = download_subtitles(source_url, raw_dir, sessions_dir=sess_dir)
+                    lang_badge = f" · Lang: {video_lang.upper()}" if video_lang else ""
+                    self._log(job_id, f"VOD loaded: {video_title} ({duration/60:.1f} mins{lang_badge}). Fetching subtitles...")
+                    vtts = download_subtitles(
+                        source_url,
+                        raw_dir,
+                        sessions_dir=sess_dir,
+                        preferred_lang=video_lang,
+                        language_mode=lang_mode,
+                        manual_sub_langs=meta.get("manual_sub_langs") or [],
+                    )
                     if vtts:
                         cues = parse_vtt_file(vtts[0])
-                        self._log(job_id, f"Parsed {len(cues)} raw transcript cues from {vtts[0].name}.")
+                        self._log(job_id, f"Parsed {len(cues)} native transcript cues from {vtts[0].name}.")
                     else:
                         self._log(job_id, "No VTT captions found on VOD; will transcribe downloaded clips offline with Whisper.")
 
@@ -590,19 +634,18 @@ class JobManager:
                         continue
                     raise
 
-                # EXACT VOICE-SYNCED TRANSCRIPTION (smart-use rich VTT on >5 min full videos so 41-min VODs don't stall CPU!)
+                # EXACT VOICE-SYNCED CAPTIONS:
+                # ALWAYS prefer clean native YouTube VTT captions (e.g. human subs.hi.vtt) over 39M-param Whisper-tiny!
+                # Only fall back to offline Whisper when VTT is missing/too sparse.
                 clip_dur = max(5.0, float(plan["end_sec"]) - float(plan["start_sec"]))
                 seg_cues: list[dict] = []
-                if cues:
-                    vtt_slice = slice_cues_for_window(cues, plan["start_sec"], plan["end_sec"])
-                else:
-                    vtt_slice = []
-                use_fast_vtt = bool(vtt_slice) and clip_dur > 300.0 and len(vtt_slice) >= 20
+                vtt_slice = slice_cues_for_window(cues, plan["start_sec"], plan["end_sec"]) if cues else []
+                use_vtt_directly = len(vtt_slice) >= 3
 
-                if use_fast_vtt:
+                if use_vtt_directly:
                     seg_cues = vtt_slice
-                    self._log(job_id, f"{label_noun} #{idx}: Using {len(seg_cues)} synced YouTube VTT captions (fast mode for {clip_dur/60:.1f}-min video).")
-                    _item_pct(f"Captions Synced {label_noun} {idx}/{target_total}", 0.55, f"Using {len(seg_cues)} synced VTT captions…")
+                    self._log(job_id, f"{label_noun} #{idx}: Using {len(seg_cues)} accurate native VTT captions (sharpest Hinglish/Urdu accuracy).")
+                    _item_pct(f"Captions Synced {label_noun} {idx}/{target_total}", 0.55, f"Using {len(seg_cues)} native VTT captions…")
                 elif exact_voice_sync or mode_clean == "full_caption":
                     try:
                         models_dir = self.storage.data_root / "models"
@@ -610,10 +653,11 @@ class JobManager:
                         self._log(job_id, f"{label_noun} #{idx}: Transcribing voice-synced captions ({lang_mode}){first_dl}...")
                         whisper_cues = transcribe_video_local(
                             raw_seg,
-                            model_size="tiny",
+                            model_size="auto",
                             download_root=models_dir,
                             word_timestamps=True,
                             language_mode=lang_mode,
+                            source_language=video_lang,
                             total_duration=clip_dur,
                             progress_cb=lambda p, m, i=idx, ln=label_noun: _item_pct(
                                 f"Transcribing {ln} {i}/{target_total}",

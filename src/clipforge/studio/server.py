@@ -144,6 +144,12 @@ class ScheduleCreatePayload(BaseModel):
     scheduled_at: str = ""
 
 
+class ScheduleUpdatePayload(BaseModel):
+    scheduled_at: str = ""
+    platforms: list[str] | None = None
+    caption: str | None = None
+
+
 def _sync_windows_startup(enabled: bool) -> bool:
     """Register or remove ClipForge Studio from HKCU Windows Startup (minimized to tray)."""
     if os.name != "nt":
@@ -576,9 +582,16 @@ def create_app(data_root: Path | str | None = None, start_scheduler: bool = True
     @app.get("/api/clips")
     def api_clips():
         clips = storage.list_clips()
+        pending_by_clip: dict[str, str] = {}
+        for p in storage.list_scheduled_posts():
+            cid = p.get("clip_id")
+            if cid and p.get("status") in ("pending", "running"):
+                if cid not in pending_by_clip or p.get("scheduled_at", "") < pending_by_clip[cid]:
+                    pending_by_clip[cid] = str(p.get("scheduled_at") or "")
         for c in clips:
             c["video_url"] = f"/api/clips/{c['id']}/video"
             c["thumbnail_url"] = f"/api/clips/{c['id']}/thumb"
+            c["next_scheduled_at"] = pending_by_clip.get(c["id"], "")
         return {"clips": clips}
 
     @app.get("/api/clips/{clip_id}/video")
@@ -750,10 +763,60 @@ def create_app(data_root: Path | str | None = None, start_scheduler: bool = True
     @app.get("/api/schedule")
     def api_list_schedule():
         settings = storage.load_settings()
+        posts = storage.list_scheduled_posts()
+        now_dt = datetime.now()
+        overdue = 0
+        pending = 0
+        partial = 0
+        posted = 0
+        for p in posts:
+            st = p.get("status", "pending")
+            if st == "posted":
+                posted += 1
+            elif st in ("partial", "failed"):
+                partial += 1
+            elif st == "pending":
+                pending += 1
+                try:
+                    dt = datetime.strptime(str(p.get("scheduled_at", ""))[:16], "%Y-%m-%dT%H:%M")
+                    if dt <= now_dt:
+                        overdue += 1
+                except ValueError:
+                    pass
         return {
-            "posts": storage.list_scheduled_posts(),
+            "posts": posts,
             "daily_slots": settings.get("daily_slots", ["17:00", "19:00"]),
+            "launch_at_startup": bool(settings.get("launch_at_startup", False)),
+            "scheduler_running": bool(scheduler._thread and scheduler._thread.is_alive()),
+            "counts": {
+                "overdue": overdue,
+                "pending": pending,
+                "partial": partial,
+                "posted": posted,
+            },
         }
+
+    @app.put("/api/schedule/{post_id}")
+    def api_update_scheduled_post(post_id: str, payload: ScheduleUpdatePayload):
+        _require_valid_license()
+        post = storage.get_scheduled_post(post_id)
+        if not post:
+            raise HTTPException(status_code=404, detail="Scheduled post not found")
+        if payload.scheduled_at.strip():
+            post["scheduled_at"] = payload.scheduled_at.strip()[:16]
+            post["schedule_mode"] = "custom"
+            if post.get("status") in ("failed", "pending", "partial"):
+                # Reset to pending when user explicitly picks a new future time
+                post["status"] = "pending"
+        if payload.platforms is not None:
+            valid_plats = [p for p in payload.platforms if p in PLATFORMS]
+            if not valid_plats:
+                raise HTTPException(status_code=400, detail="Select at least one platform.")
+            post["platforms"] = valid_plats
+        if payload.caption is not None:
+            post["caption"] = payload.caption.strip()
+        saved = storage.upsert_scheduled_post(post)
+        return {"post": saved}
 
     @app.post("/api/schedule/upload-media")
     async def api_upload_schedule_media(file: UploadFile = File(...)):

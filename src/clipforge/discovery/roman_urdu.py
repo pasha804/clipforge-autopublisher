@@ -2,6 +2,7 @@
 
 import json
 import re
+import time
 import httpx
 
 from clipforge.ai.gemini_analyzer import (
@@ -161,17 +162,20 @@ def _romanize_batch_via_ai(
     api_key: str,
     provider: str = "gemini",
     model: str = "",
+    deadline_ts: float | None = None,
 ) -> list[str | None] | None:
     key = (api_key or "").strip()
     prov = (provider or "gemini").strip().lower()
     if not key or not lines:
         return None
+    if deadline_ts is not None and time.monotonic() >= deadline_ts:
+        return None
 
     numbered = "\n".join(f'"{idx + 1}": "{line}"' for idx, line in enumerate(lines))
     prompt = f"""Convert each Hindi/Urdu caption line below into natural, clean Pakistani/Indian ROMAN URDU (English Latin letters A-Z ONLY).
 RULES:
-- Keep ALL English technical/common words in exact clean English spelling (e.g. balance, values, Java, memory, RAM, variable, data types, double, float, int).
-- Convert Hindi/Urdu words into smooth natural Roman Urdu (e.g. "हम बड़ी वैल्यूज का इस्तेमाल किया" -> "Hum bari values ka istemal kiya", "डबल बैलेंस है" -> "Double balance hai").
+- Keep ALL English technical/common words in exact clean English spelling (e.g. balance, values, Java, memory, RAM, variable, data types, double, float, int, DSA, AI, LeetCode, student).
+- Convert Hindi/Urdu words into smooth natural Roman Urdu (e.g. "हम बड़ी वैल्यूज का इस्तेमाल किया" -> "Hum bari values ka istemal kiya", "दिमाग में एक ही सवाल घूम रहा है" -> "dimagh mein ek hi sawaal ghoom raha hai").
 - NEVER output any Devanagari or Urdu/Arabic script characters.
 - Return STRICT JSON object mapping each string index "1" through "{len(lines)}" to its Roman Urdu string.
 
@@ -182,15 +186,17 @@ Input JSON:
 """
 
     if prov == "gemini":
-        candidates = [model.strip()] if model.strip() else discover_gemini_models(key)[:4]
+        candidates = [model.strip()] if model.strip() else discover_gemini_models(key)[:2]
         for m in candidates:
+            if deadline_ts is not None and time.monotonic() >= deadline_ts:
+                break
             url = f"https://generativelanguage.googleapis.com/v1beta/models/{m}:generateContent?key={key}"
             payload = {
                 "contents": [{"parts": [{"text": prompt}]}],
                 "generationConfig": {"temperature": 0.1, "responseMimeType": "application/json"},
             }
             try:
-                resp = httpx.post(url, json=payload, timeout=30.0)
+                resp = httpx.post(url, json=payload, timeout=12.0)
                 if resp.status_code != 200:
                     continue
                 txt = resp.json()["candidates"][0]["content"]["parts"][0]["text"]
@@ -209,18 +215,20 @@ Input JSON:
         candidates = (
             [model.strip()]
             if model.strip()
-            else (discover_openrouter_free_models(key)[:4] if prov == "openrouter" else discover_groq_models(key)[:3])
+            else (discover_openrouter_free_models(key)[:2] if prov == "openrouter" else discover_groq_models(key)[:2])
         )
         headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
         if prov == "openrouter":
             headers["HTTP-Referer"] = "https://github.com/pasha804/clipforge-autopublisher"
             headers["X-Title"] = "ClipForge Studio"
         for m in candidates:
+            if deadline_ts is not None and time.monotonic() >= deadline_ts:
+                break
             payload = {"model": m, "messages": [{"role": "user", "content": prompt}], "temperature": 0.1}
             if prov == "groq":
                 payload["response_format"] = {"type": "json_object"}
             try:
-                resp = httpx.post(endpoint, headers=headers, json=payload, timeout=30.0)
+                resp = httpx.post(endpoint, headers=headers, json=payload, timeout=12.0)
                 if resp.status_code != 200:
                     continue
                 txt = resp.json()["choices"][0]["message"]["content"]
@@ -239,11 +247,12 @@ def _romanize_lines_via_ai(
     model: str = "",
     progress_cb=None,
 ) -> list[str | None] | None:
-    """Process captions in efficient batches of 60 with rate-limit fail-fast & live % callbacks."""
+    """Process captions in batches of 60 with strict 28s total budget & fast offline fallback (never stalls!)."""
     if not lines or not (api_key or "").strip():
         return None
     batch_size = 60
-    max_ai_batches = 8  # Cap API calls on 40+ min videos so free quotas never burn out or stall
+    max_ai_batches = 6
+    deadline_ts = time.monotonic() + 28.0
     total_batches = (len(lines) + batch_size - 1) // batch_size
     merged: list[str | None] = []
     any_hit = False
@@ -251,14 +260,14 @@ def _romanize_lines_via_ai(
     for b_idx, start in enumerate(range(0, len(lines), batch_size), start=1):
         chunk = lines[start : start + batch_size]
         pct = min(99.0, ((b_idx - 1) / max(1, total_batches)) * 100.0)
-        if b_idx > max_ai_batches or consecutive_fails >= 2:
+        if b_idx > max_ai_batches or consecutive_fails >= 1 or time.monotonic() >= deadline_ts:
             if progress_cb:
                 progress_cb(pct, f"Finishing Roman Urdu offline ({b_idx}/{total_batches})...")
             merged.extend([None] * len(chunk))
             continue
         if progress_cb:
             progress_cb(pct, f"Converting Urdu/Hindi -> Roman Urdu ({b_idx}/{total_batches} batches · {pct:.0f}%)")
-        res = _romanize_batch_via_ai(chunk, api_key=api_key, provider=provider, model=model)
+        res = _romanize_batch_via_ai(chunk, api_key=api_key, provider=provider, model=model, deadline_ts=deadline_ts)
         if res:
             any_hit = True
             consecutive_fails = 0

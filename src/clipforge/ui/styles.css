@@ -34,7 +34,7 @@
 }
 
 *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
-html, body { height: 100%; background: var(--bg); color: var(--text); font-family: var(--font-ui); font-size: 13.5px; line-height: 1.48; -webkit-font-smoothing: antialiased; }
+html, body { height: 100%; background: var(--bg); color: var(--text); color-scheme: dark; font-family: var(--font-ui); font-size: 13.5px; line-height: 1.48; -webkit-font-smoothing: antialiased; }
 body { display: flex; overflow: hidden; }
 .mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
 .tnum { font-variant-numeric: tabular-nums; }
@@ -337,17 +337,55 @@ input[type="file"]::file-selector-button:hover { background: var(--surface-3); }
 .proof-card img { width: 100%; display: block; }
 .proof-card div { padding: 6px 10px; font-family: var(--font-mono); font-size: 11px; color: var(--muted); }
 
+/* KPI Strips & Live Scheduler Health Bar */
+.kpi-strip { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 10px; margin-bottom: 14px; }
+.kpi-tile {
+  background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-md);
+  padding: 10px 13px; cursor: pointer; transition: border-color 0.15s var(--ease), background 0.15s var(--ease);
+}
+.kpi-tile:hover { border-color: var(--border-strong); background: var(--surface-2); }
+.kpi-label { font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); font-weight: 600; }
+.kpi-val { font-family: var(--font-mono); font-size: 20px; font-weight: 700; color: var(--text); margin-top: 2px; }
+.kpi-tile.ok .kpi-val { color: #86efac; }
+.kpi-tile.warn .kpi-val { color: #fcd34d; }
+.kpi-tile.err .kpi-val { color: #fca5a5; }
+.kpi-tile.accent .kpi-val { color: var(--accent); }
+
+.sched-health {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+  background: var(--surface); border: 1px solid var(--border-strong); border-radius: var(--r-md);
+  padding: 11px 15px; margin-bottom: 12px; font-size: 12.5px;
+}
+.sched-health-left { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.pulse-dot { width: 8px; height: 8px; border-radius: 99px; background: var(--ok); box-shadow: 0 0 0 4px rgba(34,197,94,0.18); display: inline-block; flex-shrink: 0; }
+.pulse-dot.off { background: var(--err); box-shadow: 0 0 0 4px rgba(239,68,68,0.18); }
+
 /* Tab 3: Smart Queue Rows */
 .q-row {
   background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-md);
-  padding: 13px 16px; margin-bottom: 9px; display: flex; justify-content: space-between;
-  align-items: flex-start; gap: 14px;
+  padding: 14px 16px; margin-bottom: 10px; display: flex; justify-content: space-between;
+  align-items: flex-start; gap: 14px; transition: border-color 0.15s var(--ease);
 }
+.q-row:hover { border-color: var(--border-strong); }
+.q-row.overdue { border-color: var(--warn-border); background: linear-gradient(90deg, rgba(245,158,11,0.06), var(--surface) 28%); }
 .q-main { flex: 1; min-width: 0; }
-.q-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 5px; }
-.q-time { font-family: var(--font-mono); font-size: 12px; font-weight: 600; color: var(--accent); }
-.q-cap { font-size: 12.5px; color: var(--text-2); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; margin-bottom: 6px; }
-.q-actions { display: flex; gap: 6px; flex-shrink: 0; flex-wrap: wrap; }
+.q-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 6px; }
+.q-time-box {
+  display: inline-flex; align-items: center; gap: 6px; background: var(--bg);
+  border: 1px solid var(--border-strong); border-radius: var(--r-sm); padding: 3px 9px;
+}
+.q-time { font-family: var(--font-mono); font-size: 12px; font-weight: 700; color: var(--accent); }
+.q-rel { font-size: 10.5px; font-weight: 600; color: var(--muted); }
+.q-rel.overdue { color: #fcd34d; }
+.q-cap { font-size: 12.5px; color: var(--text-2); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; margin-bottom: 7px; }
+.q-actions { display: flex; gap: 6px; flex-shrink: 0; flex-wrap: wrap; align-items: center; }
+.lib-sched-pill {
+  font-family: var(--font-mono); font-size: 10.5px; font-weight: 600;
+  color: #fcd34d; background: var(--warn-soft); border: 1px solid var(--warn-border);
+  border-radius: 4px; padding: 3px 8px; display: inline-flex; align-items: center; gap: 5px;
+}
+.lib-actions { margin-top: auto; display: flex; gap: 6px; padding-top: 8px; border-top: 1px solid var(--border); flex-wrap: wrap; }
+.lib-actions .btn { flex: 1; min-width: 78px; }
 
 /* Tab 4: Accounts Cards */
 .acc-card {

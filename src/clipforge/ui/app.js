@@ -25,8 +25,56 @@ const state = {
   autoSaveTimer: null,
   inspectorId: null,
   schedClipId: null,
+  reschedPostId: null,
+  schedMeta: { counts: { overdue: 0, pending: 0, partial: 0, posted: 0 }, launch_at_startup: false, scheduler_running: true },
   activeTab: 'create',
 };
+
+function defaultNextHourLocal() {
+  const d = new Date(Date.now() + 60 * 60 * 1000);
+  d.setMinutes(0, 0, 0);
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function parseLocalIso(iso) {
+  const m = String(iso || '').match(/^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})/);
+  if (!m) return null;
+  return new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], 0, 0);
+}
+
+function fmtSchedTime(iso) {
+  const d = parseLocalIso(iso);
+  if (!d) return iso || '—';
+  const days = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  const mons = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  let h = d.getHours();
+  const ap = h >= 12 ? 'PM' : 'AM';
+  h = h % 12 || 12;
+  const mins = String(d.getMinutes()).padStart(2, '0');
+  return `${days[d.getDay()]} ${d.getDate()} ${mons[d.getMonth()]} · ${h}:${mins} ${ap}`;
+}
+
+function fmtRelativeTime(iso) {
+  const d = parseLocalIso(iso);
+  if (!d) return { label: '', overdue: false };
+  const diffMin = Math.round((d.getTime() - Date.now()) / 60000);
+  if (diffMin < 0) {
+    const abs = Math.abs(diffMin);
+    const txt = abs < 60 ? `${abs}m ago` : (abs < 1440 ? `${Math.round(abs / 60)}h ago` : `${Math.round(abs / 1440)}d ago`);
+    return { label: `OVERDUE · ${txt}`, overdue: true };
+  }
+  if (diffMin < 60) return { label: `in ${diffMin}m`, overdue: false };
+  if (diffMin < 1440) return { label: `in ${Math.floor(diffMin / 60)}h ${diffMin % 60}m`, overdue: false };
+  return { label: `in ${Math.round(diffMin / 1440)}d`, overdue: false };
+}
+
+function toggleModalCustomDate(selectId, dtId) {
+  const mode = document.getElementById(selectId).value;
+  const inp = document.getElementById(dtId);
+  inp.disabled = mode !== 'custom';
+  if (mode === 'custom' && !inp.value) inp.value = defaultNextHourLocal();
+}
 
 const TAB_META = {
   create: ['Studio Workbench', 'Pick highlights, caption full videos, or split sequential series'],
@@ -120,6 +168,7 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
     closeInspector();
     closeClipSchedModal();
+    closeReschedModal();
     if (state.licenseActivated) closeOnboardingWizard();
   }
   if (e.ctrlKey && !e.shiftKey && !e.altKey) {
@@ -764,8 +813,17 @@ async function pollJob() {
 /* ---------- Tab 2: Uniform Library & Slide-Over Inspector ---------- */
 function setClipFilter(f, btn) {
   state.clipFilter = f;
-  btn.parentElement.querySelectorAll('.seg-btn').forEach((b) => b.classList.remove('active'));
-  btn.classList.add('active');
+  document.querySelectorAll('#tab-dashboard .seg-btn').forEach((b) => {
+    b.classList.toggle('active', b === btn || b.dataset.cfilter === f);
+  });
+  renderClips();
+}
+
+function jumpClipFilter(f) {
+  state.clipFilter = f;
+  document.querySelectorAll('#tab-dashboard .seg-btn').forEach((b) => {
+    b.classList.toggle('active', b.dataset.cfilter === f);
+  });
   renderClips();
 }
 
@@ -777,9 +835,25 @@ async function loadClips() {
 }
 
 function renderClips() {
+  const kpiBox = document.getElementById('lib-kpis');
+  if (kpiBox) {
+    const total = state.clips.length;
+    const drafts = state.clips.filter((c) => c.is_draft && !c.uploaded).length;
+    const sched = state.clips.filter((c) => !!c.next_scheduled_at).length;
+    const uploaded = state.clips.filter((c) => !!c.uploaded).length;
+    const failed = state.clips.filter((c) => Object.values(c.uploads || {}).some((u) => u.status === 'failed')).length;
+    kpiBox.innerHTML = `
+      <div class="kpi-tile" onclick="jumpClipFilter('all')"><div class="kpi-label">Total Clips</div><div class="kpi-val">${total}</div></div>
+      <div class="kpi-tile accent" onclick="jumpClipFilter('scheduled')"><div class="kpi-label">Scheduled</div><div class="kpi-val">${sched}</div></div>
+      <div class="kpi-tile" onclick="jumpClipFilter('drafts')"><div class="kpi-label">Drafts</div><div class="kpi-val">${drafts}</div></div>
+      <div class="kpi-tile ok" onclick="jumpClipFilter('uploaded')"><div class="kpi-label">Uploaded</div><div class="kpi-val">${uploaded}</div></div>
+      <div class="kpi-tile err" onclick="jumpClipFilter('failed')"><div class="kpi-label">Needs Retry</div><div class="kpi-val">${failed}</div></div>`;
+  }
+
   const grid = document.getElementById('clips-grid');
   const list = state.clips.filter((c) => {
     if (state.clipFilter === 'drafts') return c.is_draft && !c.uploaded;
+    if (state.clipFilter === 'scheduled') return !!c.next_scheduled_at;
     if (state.clipFilter === 'parts') return c.mode === 'parts' || !!c.part_label;
     if (state.clipFilter === 'uploaded') return !!c.uploaded;
     if (state.clipFilter === 'failed') return Object.values(c.uploads || {}).some((u) => u.status === 'failed');
@@ -799,6 +873,9 @@ function renderClips() {
       const short = { youtube: 'YT', tiktok: 'TT', instagram: 'IG', facebook: 'FB' }[p];
       return `<span class="pill ${info.status === 'uploaded' ? 'ok' : 'fail'}" title="${esc(info.message || '')}">${short}: ${info.status === 'uploaded' ? 'OK' : 'Fail'}</span>`;
     }).join('') || '<span class="pill">Local</span>';
+    const schedPill = c.next_scheduled_at
+      ? `<div class="lib-sched-pill">${cfIcon('clock', 'ico-sm')} ${esc(fmtSchedTime(c.next_scheduled_at))}</div>`
+      : '';
     return `
       <div class="lib-card">
         <div class="lib-thumb" onclick="openInspector('${esc(c.id)}','preview')">
@@ -811,8 +888,10 @@ function renderClips() {
           <div class="lib-title">${esc(c.title || c.youtube_title)}</div>
           <div class="lib-meta"><span>${esc(c.template_name || c.template_id)}</span><span class="mono">${esc((c.ai_engine_used || '').split(' ')[0])}</span></div>
           <div class="plat-pills">${pills}</div>
+          ${schedPill}
           <div class="lib-actions">
             <button class="btn btn-secondary btn-sm" onclick="openInspector('${esc(c.id)}','captions')">${cfIcon('edit', 'ico-sm')} Inspect</button>
+            <button class="btn btn-ghost btn-sm" onclick="openClipSchedModal('${esc(c.id)}')">${cfIcon('clock', 'ico-sm')} Schedule</button>
             ${hasFailed
               ? `<button class="btn btn-ok btn-sm" onclick="retryFailedClip('${esc(c.id)}')">Retry Failed</button>`
               : `<button class="btn btn-primary btn-sm" onclick="publishClip('${esc(c.id)}',['youtube','tiktok'])">Publish</button>`}
@@ -925,6 +1004,18 @@ function openClipSchedModal(clipId) {
   if (!clipId) return;
   state.schedClipId = clipId;
   document.getElementById('csm-msg').textContent = '';
+  const dtInp = document.getElementById('csm-dt');
+  if (dtInp && !dtInp.value) dtInp.value = defaultNextHourLocal();
+  const c = state.clips.find((x) => x.id === clipId);
+  const ex = document.getElementById('csm-existing');
+  if (ex) {
+    if (c && c.next_scheduled_at) {
+      ex.textContent = `Already scheduled for ${fmtSchedTime(c.next_scheduled_at)}. Scheduling again adds a new slot.`;
+      ex.classList.remove('hidden');
+    } else {
+      ex.classList.add('hidden');
+    }
+  }
   document.getElementById('clip-sched-modal').classList.add('open');
 }
 function closeClipSchedModal() { document.getElementById('clip-sched-modal').classList.remove('open'); }
@@ -935,17 +1026,55 @@ async function confirmClipSchedule() {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ platforms: plats, schedule_mode: document.getElementById('csm-mode').value, scheduled_at: document.getElementById('csm-dt').value }),
     });
-    toast(`Scheduled for ${r.post.scheduled_at}`, 'ok');
+    toast(`Scheduled for ${fmtSchedTime(r.post.scheduled_at)}`, 'ok');
     closeClipSchedModal();
-    loadSchedule();
+    await Promise.all([loadSchedule(), loadClips()]);
   } catch (err) {
     document.getElementById('csm-msg').textContent = err.message;
     toast(err.message, 'err');
   }
 }
 
+function openReschedModal(postId) {
+  const p = state.queue.find((x) => x.id === postId);
+  if (!p) return;
+  state.reschedPostId = postId;
+  document.getElementById('rsm-media').textContent = `${p.media_name || p.id} · currently ${fmtSchedTime(p.scheduled_at)}`;
+  document.getElementById('rsm-dt').value = (p.scheduled_at || '').slice(0, 16) || defaultNextHourLocal();
+  document.getElementById('rsm-msg').textContent = '';
+  const curPlats = new Set(p.platforms || []);
+  document.querySelectorAll('.rsm-plat').forEach((el) => { el.checked = curPlats.has(el.value); });
+  document.getElementById('resched-modal').classList.add('open');
+}
+function closeReschedModal() { document.getElementById('resched-modal').classList.remove('open'); }
+async function confirmReschedule() {
+  if (!state.reschedPostId) return;
+  const dt = document.getElementById('rsm-dt').value;
+  const plats = Array.from(document.querySelectorAll('.rsm-plat:checked')).map((el) => el.value);
+  try {
+    const r = await api(`/api/schedule/${state.reschedPostId}`, {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ scheduled_at: dt, platforms: plats }),
+    });
+    toast(`Rescheduled to ${fmtSchedTime(r.post.scheduled_at)}`, 'ok');
+    closeReschedModal();
+    await Promise.all([loadSchedule(), loadClips()]);
+  } catch (err) {
+    document.getElementById('rsm-msg').textContent = err.message;
+    toast(err.message, 'err');
+  }
+}
+
 function toggleCustomDate() {
-  document.getElementById('sched-datetime').disabled = document.getElementById('sched-mode').value !== 'custom';
+  toggleModalCustomDate('sched-mode', 'sched-datetime');
+}
+
+async function enableStartupTrayQuick() {
+  const cb = document.getElementById('set-startup');
+  if (cb) cb.checked = true;
+  await saveSettings(true);
+  toast('Startup System Tray enabled so scheduled posts run after reboot', 'ok');
+  loadSchedule();
 }
 
 async function uploadScheduledMedia() {
@@ -990,11 +1119,43 @@ function setQueueFilter(f, btn) {
 async function loadSchedule() {
   const data = await api('/api/schedule');
   state.queue = data.posts || [];
+  state.schedMeta = {
+    counts: data.counts || { overdue: 0, pending: 0, partial: 0, posted: 0 },
+    launch_at_startup: !!data.launch_at_startup,
+    scheduler_running: data.scheduler_running !== false,
+  };
   document.getElementById('sched-badge').textContent = state.queue.filter((p) => p.status === 'pending').length;
   renderSchedule();
 }
 
 function renderSchedule() {
+  const healthEl = document.getElementById('sched-health-bar');
+  if (healthEl) {
+    const running = state.schedMeta.scheduler_running;
+    const startup = state.schedMeta.launch_at_startup;
+    healthEl.innerHTML = `
+      <div class="sched-health-left">
+        <span class="pulse-dot ${running ? '' : 'off'}"></span>
+        <strong>${running ? 'Auto-Scheduler Active' : 'Auto-Scheduler Paused'}</strong>
+        <span class="muted">Checks queue every 25s · Keep app open (or minimized in tray) for exact-time posts.</span>
+      </div>
+      <div>
+        ${startup
+          ? '<span class="pill ok">Startup Tray ON</span>'
+          : '<button class="btn btn-secondary btn-sm" onclick="enableStartupTrayQuick()">Enable Startup Tray</button>'}
+      </div>`;
+  }
+
+  const kpiEl = document.getElementById('sched-kpis');
+  if (kpiEl) {
+    const c = state.schedMeta.counts || { overdue: 0, pending: 0, partial: 0, posted: 0 };
+    kpiEl.innerHTML = `
+      <div class="kpi-tile accent" onclick="setQueueFilterKey('pending')"><div class="kpi-label">Pending</div><div class="kpi-val">${c.pending}</div></div>
+      <div class="kpi-tile warn" onclick="setQueueFilterKey('pending')"><div class="kpi-label">Overdue</div><div class="kpi-val">${c.overdue}</div></div>
+      <div class="kpi-tile err" onclick="setQueueFilterKey('partial')"><div class="kpi-label">Partial / Failed</div><div class="kpi-val">${c.partial}</div></div>
+      <div class="kpi-tile ok" onclick="setQueueFilterKey('posted')"><div class="kpi-label">Posted</div><div class="kpi-val">${c.posted}</div></div>`;
+  }
+
   const box = document.getElementById('sched-list');
   const list = state.queue.filter((p) => {
     if (state.queueFilter === 'pending') return p.status === 'pending';
@@ -1008,6 +1169,7 @@ function renderSchedule() {
   }
   box.innerHTML = list.map((p) => {
     const res = p.results || {};
+    const rel = p.status === 'pending' ? fmtRelativeTime(p.scheduled_at) : { label: '', overdue: false };
     const pills = (p.platforms || []).map((pl) => {
       const info = res[pl];
       if (!info) return `<span class="pill">${esc(pl.toUpperCase())}: Pending</span>`;
@@ -1015,19 +1177,28 @@ function renderSchedule() {
       return `<span class="pill ${ok ? 'ok' : 'fail'}" title="${esc(info.detail || '')}">${esc(pl.toUpperCase())}: ${ok ? 'Posted' : 'Failed'}</span>`;
     }).join('');
     const hasPartial = p.status === 'partial' || p.status === 'failed';
+    const proofBtn = p.clip_id
+      ? `<button class="btn btn-ghost btn-sm" onclick="openInspector('${esc(p.clip_id)}','proofs')">Proofs</button>`
+      : '';
     return `
-      <div class="q-row">
+      <div class="q-row ${rel.overdue ? 'overdue' : ''}">
         <div class="q-main">
           <div class="q-head">
-            <span class="q-time">${esc(p.scheduled_at)}</span>
+            <div class="q-time-box">
+              ${cfIcon('clock', 'ico-sm')}
+              <span class="q-time">${esc(fmtSchedTime(p.scheduled_at))}</span>
+              ${rel.label ? `<span class="q-rel ${rel.overdue ? 'overdue' : ''}">${esc(rel.label)}</span>` : ''}
+            </div>
             <span class="pill ${p.status === 'posted' ? 'ok' : (hasPartial ? 'warn' : '')}">${esc(p.status.toUpperCase())}</span>
             <span class="muted mono" style="font-size:11px;">${esc(p.media_name || '')}</span>
           </div>
           <div class="q-cap">${esc(p.caption || '')}</div>
           <div class="plat-pills">${pills}</div>
-          ${p.last_error ? `<div style="font-size:11px; color:#fca5a5; margin-top:5px;">${esc(p.last_error)}</div>` : ''}
+          ${p.last_error ? `<div style="font-size:11px; color:#fca5a5; margin-top:6px;">${esc(p.last_error)}</div>` : ''}
         </div>
         <div class="q-actions">
+          ${p.status !== 'posted' ? `<button class="btn btn-ghost btn-sm" onclick="openReschedModal('${esc(p.id)}')">Edit Time</button>` : ''}
+          ${proofBtn}
           ${hasPartial
             ? `<button class="btn btn-ok btn-sm" onclick="retryFailedQueue('${esc(p.id)}')">Retry Failed Only</button>`
             : `<button class="btn btn-secondary btn-sm" onclick="runQueueNow('${esc(p.id)}')">Post Now</button>`}
@@ -1037,20 +1208,25 @@ function renderSchedule() {
   }).join('');
 }
 
+function setQueueFilterKey(f) {
+  state.queueFilter = f;
+  renderSchedule();
+}
+
 async function runQueueNow(id) {
   await api(`/api/schedule/${id}/run-now`, { method: 'POST' });
   toast('Started publishing scheduled post…', 'info');
-  setTimeout(loadSchedule, 2000);
+  setTimeout(() => { loadSchedule(); loadClips(); }, 2500);
 }
 async function retryFailedQueue(id) {
   await api(`/api/schedule/${id}/retry-failed`, { method: 'POST' });
   toast('Retrying ONLY failed platforms (no duplicates)…', 'ok');
-  setTimeout(loadSchedule, 2000);
+  setTimeout(() => { loadSchedule(); loadClips(); }, 2500);
 }
 async function deleteQueueItem(id) {
   await api(`/api/schedule/${id}`, { method: 'DELETE' });
   toast('Removed from queue', 'info');
-  loadSchedule();
+  await Promise.all([loadSchedule(), loadClips()]);
 }
 
 /* ---------- Boot ---------- */

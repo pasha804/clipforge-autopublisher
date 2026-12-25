@@ -119,20 +119,36 @@ class SchedulerWorker:
         self.storage.upsert_scheduled_post(post)
 
         existing_results: dict = dict(post.get("results") or {}) if only_failed else {}
+        clip_id = str(post.get("clip_id") or "").strip()
+        linked_clip = self.storage.get_clip(clip_id) if clip_id else None
+        linked_uploads = (linked_clip or {}).get("uploads") or {}
+
         results: dict = dict(existing_results)
         any_ok = any(r.get("status") == "posted" for r in results.values())
         for plat in post.get("platforms", []):
-            # In retry-failed mode, NEVER re-upload a platform that already posted!
-            if only_failed and results.get(plat, {}).get("status") == "posted":
+            # In retry-failed mode, NEVER re-upload a platform that already posted (in Queue OR Library)!
+            if only_failed and (
+                results.get(plat, {}).get("status") == "posted"
+                or linked_uploads.get(plat, {}).get("status") == "uploaded"
+            ):
+                results[plat] = {
+                    "status": "posted",
+                    "detail": "Already uploaded",
+                    "timestamp": results.get(plat, {}).get("timestamp") or datetime.now().strftime("%Y-%m-%d %H:%M"),
+                }
+                any_ok = True
                 continue
             if not is_platform_connected(sess_root, plat):
-                results[plat] = {"status": "failed", "detail": f"Account not connected ({plat})"}
+                err_msg = f"Account not connected ({plat})"
+                results[plat] = {"status": "failed", "detail": err_msg}
+                if clip_id:
+                    self.storage.record_upload_result(clip_id, plat, False, err_msg)
                 continue
             sess = get_session_dir(sess_root, plat)
             shot = media_path.with_name(f"{media_path.stem}_{plat}_sched_proof.png")
             try:
                 ok = False
-                with platform_browser_lock(plat, timeout=20.0):
+                with platform_browser_lock(plat, timeout=120.0):
                     if plat == "facebook":
                         ok = publish_facebook_post(
                             media_path,
@@ -174,13 +190,19 @@ class SchedulerWorker:
                             browser_channel=browser_ch,
                         )
                 any_ok = any_ok or bool(ok)
+                detail_msg = "Posted automatically" if ok else "Upload incomplete"
                 results[plat] = {
                     "status": "posted" if ok else "failed",
-                    "detail": "Posted automatically" if ok else "Upload incomplete",
+                    "detail": detail_msg,
                     "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M"),
                 }
+                if clip_id:
+                    self.storage.record_upload_result(clip_id, plat, bool(ok), detail_msg)
             except Exception as exc:
-                results[plat] = {"status": "failed", "detail": str(exc)}
+                err_txt = str(exc)
+                results[plat] = {"status": "failed", "detail": err_txt}
+                if clip_id:
+                    self.storage.record_upload_result(clip_id, plat, False, err_txt[:260])
 
         failed_plats = [f"{p}: {r.get('detail', 'failed')}" for p, r in results.items() if r.get("status") != "posted"]
         post["results"] = results
