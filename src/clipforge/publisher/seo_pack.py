@@ -45,9 +45,13 @@ def generate_seo_pack(
     tt_tags = " ".join(f"#{t.lower()}" for t in [*base_tags[:8], "fyp", "foryou", "viral"])
     ig_tags = " ".join(f"#{t.lower()}" for t in [*base_tags[:8], "reels", "reelsviral", "explorepage"])
 
-    hook_clean = (hook or "Unbelievable viral moment!").strip()
+    hook_clean = re.sub(r"\s+", " ", (hook or "Unbelievable viral moment!")).strip()
     why_line = (reason or f"One of the most intense and high-retention highlights from {streamer}'s latest {game} session.").strip()
-    yt_title = f"{streamer}: {hook_clean} #Shorts #{clean_streamer}"[:100]
+    suffix = " #Shorts"
+    prefix = f"{streamer}: " if streamer else ""
+    max_hook_len = max(20, 95 - len(prefix) - len(suffix))
+    short_hook = hook_clean[:max_hook_len].rsplit(" ", 1)[0].strip() if len(hook_clean) > max_hook_len else hook_clean
+    yt_title = f"{prefix}{short_hook or hook_clean[:max_hook_len]}{suffix}"[:95].strip()
 
     yt_desc = (
         f"🔥 {hook_clean}\n\n"

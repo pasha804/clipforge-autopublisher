@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>ClipForge Studio v4.1 — AI Video &amp; Auto-Publish Suite</title>
+<title>ClipForge Studio v4.2 — AI Video &amp; Auto-Publish Suite</title>
 <link rel="icon" type="image/png" href="/brand/clipforge_icon.png">
 <link rel="shortcut icon" href="/favicon.ico">
 <link rel="stylesheet" href="/ui/styles.css">
@@ -14,7 +14,7 @@
 <div id="cf-intro" onclick="dismissIntro()" title="Click to skip">
   <div class="intro-mark"><img src="/brand/clipforge_icon.png" alt="ClipForge"></div>
   <div class="intro-word">ClipForge</div>
-  <div class="intro-ver">STUDIO · v4.1.0</div>
+  <div class="intro-ver">STUDIO · v4.2.0</div>
   <div class="intro-track"><div></div></div>
 </div>
 
@@ -25,7 +25,7 @@
       <div style="display:flex; align-items:center; gap:10px;">
         <img src="/brand/clipforge_icon.png" alt="CF" class="brand-img">
         <div>
-          <div class="brand-ver" style="color:var(--accent);">COMMERCIAL SETUP · v4.1</div>
+          <div class="brand-ver" style="color:var(--accent);">COMMERCIAL SETUP · v4.2</div>
           <div style="font-size:16px; font-weight:700;">Configure ClipForge Studio</div>
         </div>
       </div>
@@ -201,7 +201,7 @@
       <img class="brand-img" src="/brand/clipforge_icon.png" alt="ClipForge">
       <div>
         <div class="brand-name">ClipForge</div>
-        <div id="brand-ver" class="brand-ver">Studio v4.1.0</div>
+        <div id="brand-ver" class="brand-ver">Studio v4.2.0</div>
       </div>
     </div>
     <div id="sidebar-lic-pill" class="lic-chip trial" onclick="switchTab('settings')">
@@ -516,6 +516,10 @@
 
     <!-- TAB 4: ACCOUNTS -->
     <section id="tab-accounts" class="tab-pane">
+      <div class="toolbar">
+        <span class="muted" style="font-size:12px;">All logins persist inside Windows AppData across app updates. Verify sessions before big runs.</span>
+        <button class="btn btn-secondary btn-sm" onclick="verifyAllAccounts()"><i data-icon="shield" data-cls="ico-sm"></i> Verify All Sessions</button>
+      </div>
       <div id="accounts-grid" class="grid-2"></div>
       <div class="card" style="margin-top:14px;">
         <div class="card-hd"><span class="card-title"><i data-icon="shield" data-cls="ico-sm"></i> Official Meta Graph API (Optional · Zero Browser / Zero CAPTCHA)</span></div>

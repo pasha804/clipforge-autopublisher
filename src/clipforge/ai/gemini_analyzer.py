@@ -36,15 +36,36 @@ PROVIDER_META = {
 }
 
 
+_MODEL_CACHE: dict[str, tuple[float, list[str]]] = {}
+_MODEL_CACHE_TTL_SEC = 600.0
+_FAST_HTTP_TIMEOUT = httpx.Timeout(connect=6.0, read=10.0, write=6.0, pool=6.0)
+
+
+def _get_cached_models(cache_key: str) -> list[str] | None:
+    entry = _MODEL_CACHE.get(cache_key)
+    if entry and (time.monotonic() - entry[0]) < _MODEL_CACHE_TTL_SEC:
+        return list(entry[1])
+    return None
+
+
+def _set_cached_models(cache_key: str, models: list[str]) -> list[str]:
+    _MODEL_CACHE[cache_key] = (time.monotonic(), list(models))
+    return models
+
+
 def discover_gemini_models(api_key: str) -> list[str]:
-    """Query Google AI Studio /v1beta/models so newly issued AQ./AIza keys always pick active Flash models."""
+    """Query Google AI Studio /v1beta/models (cached 10m) so newly issued keys pick active Flash models."""
     key = (api_key or "").strip()
     if not key:
         return list(GEMINI_MODELS)
+    ck = f"gemini:{key[-8:]}"
+    cached = _get_cached_models(ck)
+    if cached:
+        return cached
     try:
         resp = httpx.get(
             f"https://generativelanguage.googleapis.com/v1beta/models?key={key}",
-            timeout=12.0,
+            timeout=_FAST_HTTP_TIMEOUT,
         )
         if resp.status_code != 200:
             return list(GEMINI_MODELS)
@@ -65,7 +86,6 @@ def discover_gemini_models(api_key: str) -> list[str]:
         if not usable:
             return list(GEMINI_MODELS)
 
-        # Rank preferred newest flash-lite / flash models first
         ordered = []
         for pref in GEMINI_MODELS:
             if pref in usable and pref not in ordered:
@@ -73,18 +93,23 @@ def discover_gemini_models(api_key: str) -> list[str]:
         for name in sorted(usable, reverse=True):
             if "flash" in name.lower() and name not in ordered:
                 ordered.append(name)
-        return ordered[:12] or list(GEMINI_MODELS)
+        return _set_cached_models(ck, ordered[:12] or list(GEMINI_MODELS))
     except Exception:
         return list(GEMINI_MODELS)
 
 
 def discover_openrouter_free_models(api_key: str = "") -> list[str]:
-    """Fetch currently live :free text models directly from OpenRouter's /api/v1/models catalog."""
+    """Fetch currently live :free text models directly from OpenRouter (cached 10m, fast timeout)."""
+    key = (api_key or "").strip()
+    ck = f"openrouter:{key[-8:] if key else 'anon'}"
+    cached = _get_cached_models(ck)
+    if cached:
+        return cached
     headers = {}
-    if (api_key or "").strip():
-        headers["Authorization"] = f"Bearer {api_key.strip()}"
+    if key:
+        headers["Authorization"] = f"Bearer {key}"
     try:
-        resp = httpx.get("https://openrouter.ai/api/v1/models", headers=headers, timeout=20.0)
+        resp = httpx.get("https://openrouter.ai/api/v1/models", headers=headers, timeout=_FAST_HTTP_TIMEOUT)
         if resp.status_code != 200:
             return list(OPENROUTER_MODELS)
         items = resp.json().get("data", [])
@@ -100,7 +125,6 @@ def discover_openrouter_free_models(api_key: str = "") -> list[str]:
         if not free_ids:
             return list(OPENROUTER_MODELS)
 
-        # Prioritize strong JSON/instruction models + openrouter/free auto-router
         priority_keywords = ("llama-3.3", "gemini", "qwen", "deepseek", "mistral", "gemma")
         ranked = ["openrouter/free"]
         for kw in priority_keywords:
@@ -110,7 +134,7 @@ def discover_openrouter_free_models(api_key: str = "") -> list[str]:
         for mid in free_ids:
             if mid not in ranked:
                 ranked.append(mid)
-        return ranked[:15]
+        return _set_cached_models(ck, ranked[:15])
     except Exception:
         return list(OPENROUTER_MODELS)
 
@@ -624,7 +648,7 @@ Transcript:
                 if prov == "groq":
                     payload["response_format"] = {"type": "json_object"}
                 try:
-                    resp = httpx.post(endpoint, headers=headers, json=payload, timeout=min(12.0, rem))
+                    resp = httpx.post(endpoint, headers=headers, json=payload, timeout=httpx.Timeout(connect=6.0, read=min(10.0, rem), write=6.0, pool=6.0))
                     if resp.status_code in (402, 429):
                         if progress_cb:
                             progress_cb(f"Quota hit on {lbl} ({resp.status_code}) — rotating to next key...")
@@ -634,7 +658,12 @@ Transcript:
                     if resp.status_code != 200:
                         fail_reasons.append(f"{prov}:{m}: HTTP {resp.status_code}")
                         continue
-                    text_out = resp.json()["choices"][0]["message"]["content"]
+                    choices = resp.json().get("choices") or []
+                    msg_obj = (choices[0].get("message") or {}) if choices else {}
+                    text_out = str(msg_obj.get("content") or "").strip()
+                    if not text_out:
+                        fail_reasons.append(f"{prov}:{m}: empty content")
+                        continue
                     parsed = _extract_json_payload(text_out)
                     raw_clips = parsed.get("clips", []) if isinstance(parsed, dict) else parsed
                     if raw_clips:

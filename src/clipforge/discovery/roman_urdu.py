@@ -246,13 +246,16 @@ def _romanize_lines_via_ai(
     provider: str = "gemini",
     model: str = "",
     progress_cb=None,
+    max_wait_sec: float = 20.0,
 ) -> list[str | None] | None:
-    """Process captions in batches of 60 with strict 28s total budget & fast offline fallback (never stalls!)."""
+    """Process captions with a HARD wall-clock daemon timeout so slow free APIs NEVER stall 6 minutes!"""
     if not lines or not (api_key or "").strip():
         return None
+    import threading
+
     batch_size = 60
-    max_ai_batches = 6
-    deadline_ts = time.monotonic() + 28.0
+    max_ai_batches = 4
+    deadline_ts = time.monotonic() + max_wait_sec
     total_batches = (len(lines) + batch_size - 1) // batch_size
     merged: list[str | None] = []
     any_hit = False
@@ -260,14 +263,27 @@ def _romanize_lines_via_ai(
     for b_idx, start in enumerate(range(0, len(lines), batch_size), start=1):
         chunk = lines[start : start + batch_size]
         pct = min(99.0, ((b_idx - 1) / max(1, total_batches)) * 100.0)
-        if b_idx > max_ai_batches or consecutive_fails >= 1 or time.monotonic() >= deadline_ts:
+        remaining = deadline_ts - time.monotonic()
+        if b_idx > max_ai_batches or consecutive_fails >= 1 or remaining <= 0.25:
             if progress_cb:
                 progress_cb(pct, f"Finishing Roman Urdu offline ({b_idx}/{total_batches})...")
             merged.extend([None] * len(chunk))
             continue
         if progress_cb:
             progress_cb(pct, f"Converting Urdu/Hindi -> Roman Urdu ({b_idx}/{total_batches} batches · {pct:.0f}%)")
-        res = _romanize_batch_via_ai(chunk, api_key=api_key, provider=provider, model=model, deadline_ts=deadline_ts)
+
+        box: dict = {"res": None}
+
+        def _worker(_c=chunk, _dl=deadline_ts):
+            try:
+                box["res"] = _romanize_batch_via_ai(_c, api_key=api_key, provider=provider, model=model, deadline_ts=_dl)
+            except Exception:
+                box["res"] = None
+
+        th = threading.Thread(target=_worker, daemon=True)
+        th.start()
+        th.join(timeout=max(0.1, remaining))
+        res = box["res"] if not th.is_alive() else None
         if res:
             any_hit = True
             consecutive_fails = 0

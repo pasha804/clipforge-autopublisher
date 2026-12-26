@@ -1139,7 +1139,7 @@ class TestClipForgeV3Upgrades(unittest.TestCase):
         import re
         from clipforge import __version__
 
-        self.assertEqual(__version__, "4.1.0")
+        self.assertEqual(__version__, "4.2.0")
         with tempfile.TemporaryDirectory() as tmp:
             app = create_app(data_root=tmp, start_scheduler=False)
             c = TestClient(app)

@@ -150,7 +150,7 @@ function switchTab(id) {
   document.getElementById('topbar-title').textContent = title;
   document.getElementById('topbar-sub').textContent = sub;
 
-  if (id === 'dashboard') loadClips();
+  if (id === 'dashboard') { loadClips(); loadSchedule(); }
   if (id === 'scheduler') loadSchedule();
   if (id === 'accounts') loadAccounts();
   if (id === 'settings') { loadLicenseStatus(false); loadDiagnostics(); }
@@ -657,6 +657,21 @@ async function verifyAcc(plat) {
   } catch (err) { toast(err.message, 'err'); }
 }
 
+async function verifyAllAccounts() {
+  const connected = (state.accounts || []).filter((a) => a.connected);
+  if (!connected.length) { toast('No connected accounts to verify yet', 'warn'); return; }
+  toast(`Verifying ${connected.length} connected session(s)…`, 'info');
+  for (const a of connected) {
+    try {
+      const r = await api(`/api/accounts/verify/${a.id}`, { method: 'POST' });
+      toast(`${a.name}: ${r.ok ? 'Session Live' : 'Expired — click Re-Login'}`, r.ok ? 'ok' : 'err', 4500);
+    } catch (err) {
+      toast(`${a.name}: ${err.message}`, 'err', 4500);
+    }
+  }
+  loadAccounts();
+}
+
 async function disconnectAcc(plat) {
   await api(`/api/accounts/disconnect/${plat}`, { method: 'POST' });
   toast(`Disconnected ${plat}`, 'info');
@@ -797,7 +812,7 @@ async function pollJob() {
       clearInterval(state.jobPoller);
       document.getElementById('btn-start').disabled = false;
       document.getElementById('btn-cancel-job').classList.add('hidden');
-      loadClips();
+      await Promise.all([loadClips(), loadSchedule()]);
       if (job.status === 'completed') {
         toast('Job completed', 'ok');
         setTimeout(() => switchTab('dashboard'), 700);

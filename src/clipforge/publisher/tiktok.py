@@ -235,6 +235,19 @@ def publish_tiktok(
 
             landed = verify_tiktok_post_landed(before_count, after_count, after_body, caption, vid.stem)
             if not landed:
+                # Extra verification reload for slower connections where TikTok Studio indexes Posts a few seconds late
+                time.sleep(8)
+                try:
+                    page.goto("https://www.tiktok.com/tiktokstudio/content", wait_until="domcontentloaded", timeout=45000)
+                    time.sleep(4)
+                    after_body = page.locator("body").inner_text(timeout=4000)
+                    after_count = parse_tiktok_posts_count(after_body)
+                    if screenshot_path:
+                        page.screenshot(path=str(screenshot_path))
+                    landed = verify_tiktok_post_landed(before_count, after_count, after_body, caption, vid.stem)
+                except Exception:
+                    pass
+            if not landed:
                 raise RuntimeError(
                     f"TikTok did NOT confirm new post (Posts count stayed {before_count} -> {after_count}). "
                     "Check TikTok Studio for content-check / CAPTCHA / login prompt and retry."

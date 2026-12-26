@@ -1,9 +1,109 @@
 """YouTube Studio Shorts Patchright stealth uploader with multi-selector resilience & silent headless mode."""
 
 from pathlib import Path
+import re
 import time
 
 from .session_manager import get_sync_playwright, launch_persistent_browser
+
+
+def _sanitize_yt_title_and_desc(title: str, description: str) -> tuple[str, str]:
+    """Strictly sanitize YouTube Studio title (<=95 chars, single line) and description (<=4800 chars)."""
+    clean_title = re.sub(r"[\r\n]+", " ", str(title or "")).replace("<", "").replace(">", "")
+    clean_title = re.sub(r"\s+", " ", clean_title).strip()
+    if len(clean_title) > 95:
+        cut = clean_title[:95].rsplit(" ", 1)[0].strip()
+        clean_title = cut if len(cut) >= 40 else clean_title[:95].strip()
+    if not clean_title:
+        clean_title = "Viral Clip #Shorts"
+    clean_desc = str(description or "").replace("<", "").replace(">", "").strip()[:4800]
+    return clean_title, clean_desc
+
+
+def _is_title_like_label(aria_label: str) -> bool:
+    """Return True when an aria-label belongs to YouTube's Title box (which says 'describes your video'!)."""
+    low = (aria_label or "").lower()
+    if "tell viewers" in low:
+        return False
+    return "title" in low or "describes your video" in low
+
+
+def _find_yt_textbox(page, kind: str, exclude_handle=None):
+    """Find strictly distinct Title vs Description contenteditable boxes inside ytcp-uploads-dialog."""
+    if kind == "title":
+        selectors = [
+            "ytcp-video-title div#textbox[contenteditable='true']",
+            "#title-textarea div#textbox[contenteditable='true']",
+            "ytcp-video-title [contenteditable='true']",
+        ]
+    else:
+        selectors = [
+            "ytcp-video-description div#textbox[contenteditable='true']",
+            "#description-textarea div#textbox[contenteditable='true']",
+            "ytcp-video-description [contenteditable='true']",
+            "div#textbox[contenteditable='true'][aria-label*='Tell viewers' i]",
+        ]
+
+    for sel in selectors:
+        try:
+            loc = page.locator(sel).first
+            if loc.count() > 0 and loc.is_visible(timeout=2000):
+                handle = loc.element_handle(timeout=1500)
+                if handle is None:
+                    continue
+                if kind == "description" and exclude_handle is not None:
+                    same = page.evaluate("([a, b]) => a === b", [handle, exclude_handle])
+                    if same:
+                        continue
+                return loc, handle
+        except Exception:
+            continue
+
+    # Safe aria-label scan (NEVER lets Description land on 'Add a title that describes your video'!)
+    try:
+        all_boxes = page.locator("div#textbox[contenteditable='true']")
+        cnt = all_boxes.count()
+        for i in range(cnt):
+            cand = all_boxes.nth(i)
+            try:
+                if not cand.is_visible(timeout=800):
+                    continue
+                lbl = str(cand.get_attribute("aria-label") or "")
+                handle = cand.element_handle(timeout=1200)
+                if handle is None:
+                    continue
+                if exclude_handle is not None:
+                    same = page.evaluate("([a, b]) => a === b", [handle, exclude_handle])
+                    if same:
+                        continue
+                if kind == "title" and (_is_title_like_label(lbl) or i == 0):
+                    return cand, handle
+                if kind == "description" and not _is_title_like_label(lbl):
+                    return cand, handle
+            except Exception:
+                continue
+    except Exception:
+        pass
+    return None, None
+
+
+def _write_yt_box(page, loc, value: str, clear_first: bool = True) -> None:
+    loc.scroll_into_view_if_needed(timeout=4000)
+    loc.click(force=True, timeout=8000)
+    time.sleep(0.35)
+    if clear_first:
+        try:
+            loc.evaluate("el => { el.focus(); document.execCommand('selectAll', false, null); }")
+            page.keyboard.press("Backspace")
+        except Exception:
+            page.keyboard.press("Control+A")
+            page.keyboard.press("Backspace")
+        time.sleep(0.2)
+    try:
+        page.keyboard.insert_text(value)
+    except Exception:
+        page.keyboard.type(value)
+    time.sleep(0.2)
 
 
 def _dismiss_studio_modals(page) -> None:
@@ -241,34 +341,41 @@ def publish_youtube_short(
                 raise RuntimeError("YouTube upload details dialog did not appear within 120s after selecting video file.")
 
             time.sleep(1.5)
-            # YouTube forbids '<' and '>' in titles (which disables Next button!)
-            safe_title = title.replace("<", "").replace(">", "").strip()[:95] or "Viral Clip #Shorts"
-            safe_desc = description.replace("<", "").replace(">", "").strip()[:4800]
-            _fill_editable_box(
-                page,
-                selectors=[
-                    "ytcp-video-title #textbox",
-                    "#title-textarea #textbox",
-                    "#textbox[aria-label*='title' i]",
-                ],
-                value=safe_title,
-                fallback_index=0,
-                clear_first=True,
-            )
+            safe_title, safe_desc = _sanitize_yt_title_and_desc(title, description)
 
-            time.sleep(0.8)
-            _fill_editable_box(
-                page,
-                selectors=[
-                    "ytcp-video-description #textbox",
-                    "#description-textarea #textbox",
-                    "#textbox[aria-label*='Tell viewers' i]",
-                    "#textbox[aria-label*='description' i]",
-                ],
-                value=safe_desc,
-                fallback_index=1,
-                clear_first=True,
-            )
+            # Strictly fill TITLE and DESCRIPTION into DISTINCT DOM elements (NEVER overwrite Title with Description!)
+            title_loc, title_handle = _find_yt_textbox(page, "title")
+            if title_loc is not None:
+                _write_yt_box(page, title_loc, safe_title, clear_first=True)
+            else:
+                _fill_editable_box(
+                    page,
+                    selectors=["ytcp-video-title #textbox", "#title-textarea #textbox"],
+                    value=safe_title,
+                    fallback_index=0,
+                    clear_first=True,
+                )
+
+            time.sleep(0.7)
+            desc_loc, _desc_handle = _find_yt_textbox(page, "description", exclude_handle=title_handle)
+            if desc_loc is not None:
+                _write_yt_box(page, desc_loc, safe_desc, clear_first=True)
+
+            # Post-fill read-back guard: guarantee Title is NEVER >99 chars or polluted by description text!
+            try:
+                if title_loc is not None:
+                    actual_title = str(title_loc.inner_text(timeout=1500) or "").strip()
+                    polluted = (
+                        not actual_title
+                        or len(actual_title) > 99
+                        or "\n" in actual_title
+                        or (len(safe_desc) >= 25 and safe_desc[:25].lower() in actual_title.lower() and safe_desc[:25].lower() not in safe_title.lower())
+                    )
+                    if polluted:
+                        _write_yt_box(page, title_loc, safe_title, clear_first=True)
+            except Exception:
+                pass
+
             # Dismiss hashtag autocomplete dropdown SAFELY without pressing Escape!
             # (Bare Escape inside YouTube Studio closes the entire Upload Dialog into a minimized Draft toast!)
             try:
@@ -303,7 +410,8 @@ def publish_youtube_short(
                 raise RuntimeError(err_msg)
 
             # Advance cleanly through Details -> Video elements -> Checks -> Visibility
-            for _ in range(8):
+            # (Waits up to ~180s for slow connections while Checking/Uploading clears Next button)
+            for _step_try in range(18):
                 err_msg = _check_youtube_upload_errors(page)
                 if err_msg:
                     raise RuntimeError(err_msg)
@@ -316,12 +424,13 @@ def publish_youtube_short(
                 try:
                     nxt = page.locator("#next-button").first
                     if nxt.is_visible(timeout=1500):
-                        for _w in range(6):
+                        for _w in range(10):
                             if nxt.get_attribute("aria-disabled") != "true":
                                 break
-                            time.sleep(0.8)
-                        nxt.click(force=True)
-                        time.sleep(1.8)
+                            time.sleep(1.0)
+                        if nxt.get_attribute("aria-disabled") != "true":
+                            nxt.click(force=True)
+                            time.sleep(1.8)
                 except Exception:
                     pass
 
